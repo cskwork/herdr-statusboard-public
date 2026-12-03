@@ -1,0 +1,298 @@
+#!/bin/bash
+# herdr-statusboard: Herdr 앱에 고정 상황판 공간을 만들고, 그 안에서 도는 상태판을 실행한다.
+set -euo pipefail
+
+VERSION="0.5.0"
+
+# 심볼릭 링크를 따라가 실제 설치 폴더를 찾는다 (macOS bash 3.2에는 readlink -f가 없을 수 있다).
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do
+  dir="$(cd -P "$(dirname "$src")" && pwd)"
+  src="$(readlink "$src")"
+  case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+done
+ROOT="$(cd -P "$(dirname "$src")/.." && pwd)"
+
+CONFIG="${HERDR_STATUSBOARD_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-statusboard/config}"
+case "$CONFIG" in /*) ;; *) CONFIG="$PWD/$CONFIG" ;; esac   # Herdr 창에 넘길 수 있게 절대 경로로
+
+usage() {
+  cat <<EOF
+herdr-statusboard $VERSION
+
+Usage:
+  herdr-statusboard up                          Herdr에 상황판 공간을 만든다 (이미 있으면 보여 주기만 한다)
+  herdr-statusboard replace-bottom [--no-focus] 이미 열려 있는 상황판의 하단 셸 칸을 에이전트 관제 표로 교체한다
+  herdr-statusboard env [--once]                환경 상태판 (명령·HTTP·Jenkins·포트·구독 한도)
+  herdr-statusboard factory [--once]            공장 상황판 (FACTORY_FEED 피드와 herdr-sched 예약)
+  herdr-statusboard quota [--once|--json]       개인 구독 한도 (Claude Code·Codex·AGY·Kiro · 기본 30분 주기)
+  herdr-statusboard init [EXAMPLE]              예시 설정을 설정 파일로 복사한다 (기본: minimal)
+  herdr-statusboard version
+
+설정 파일: $CONFIG
+예시: $(cd "$ROOT/examples" && ls *.conf | sed 's/\.conf$//' | tr '\n' ' ')
+EOF
+}
+
+load_config() {
+  if [ ! -f "$CONFIG" ]; then
+    echo "설정 파일이 없습니다: $CONFIG" >&2
+    echo "먼저 'herdr-statusboard init'을 실행하세요." >&2
+    exit 1
+  fi
+  # 설정 변수를 모두 내보낸다. 상태판들과 점검 명령(bash -c)이 같은 값을 본다.
+  set -a
+  # shellcheck disable=SC1090
+  . "$CONFIG"
+  set +a
+}
+
+validate_bottom_pane() {
+  BOTTOM_PANE="${BOTTOM_PANE:-agents}"
+  case "$BOTTOM_PANE" in
+    agents|shell|none) ;;
+    *)
+      echo "설정 오류: BOTTOM_PANE 값은 agents, shell, none 중 하나여야 합니다: '$BOTTOM_PANE'" >&2
+      exit 2
+      ;;
+  esac
+}
+
+find_herdr() {
+  if [ -n "${HERDR_APP:-}" ]; then printf '%s' "$HERDR_APP"; return; fi
+  if command -v herdr-app >/dev/null 2>&1; then command -v herdr-app; return; fi
+  local mac="/Applications/Herdr.app/Contents/MacOS/Herdr"
+  [ -x "$mac" ] && { printf '%s' "$mac"; return; }
+  echo "Herdr 앱을 찾지 못했습니다. 설정에 HERDR_APP을 지정하세요." >&2
+  exit 1
+}
+
+find_hc() {
+  if [ -n "${HERDR_CORE:-}" ] && [ -x "$HERDR_CORE" ]; then printf '%s' "$HERDR_CORE"; return 0; fi
+  if command -v hc >/dev/null 2>&1; then command -v hc; return 0; fi
+  if command -v herdr-core >/dev/null 2>&1; then command -v herdr-core; return 0; fi
+  if [ -x "$HOME/.local/bin/herdr-core" ]; then printf '%s' "$HOME/.local/bin/herdr-core"; return 0; fi
+  return 1
+}
+
+sync_mod() {
+  local herdr_home mod_src mod_dst marker
+  herdr_home="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
+  mod_src="$ROOT/mods/statusboard-agents"
+  mod_dst="$herdr_home/mods/statusboard-agents"
+  marker="$mod_dst/.herdr-statusboard-managed"
+  [ -d "$mod_src" ] || { echo "에이전트 관제 패널 원본이 없습니다: $mod_src" >&2; exit 1; }
+  if [ -L "$mod_dst" ] || { [ -e "$mod_dst" ] && [ ! -f "$marker" ]; }; then
+    echo "관리 대상이 아닌 패널 경로가 이미 있습니다: $mod_dst (직접 확인 후 옮기세요)" >&2
+    exit 1
+  fi
+  mkdir -p "$mod_dst"
+  if [ ! -f "$mod_dst/mod.json" ] || ! cmp -s "$mod_src/mod.json" "$mod_dst/mod.json"; then
+    cp "$mod_src/mod.json" "$mod_dst/mod.json"
+  fi
+  if [ ! -f "$mod_dst/main.js" ] || ! cmp -s "$mod_src/main.js" "$mod_dst/main.js"; then
+    cp "$mod_src/main.js" "$mod_dst/main.js"
+  fi
+  : >"$marker"
+}
+
+cmd_up() {
+  load_config
+  validate_bottom_pane
+  command -v jq >/dev/null || { echo "jq가 필요합니다." >&2; exit 1; }
+  local app name tab_name folder
+  app="$(find_herdr)"
+  name="${SPACE_NAME:-상황판}"
+  tab_name="${TAB_NAME:-상황판}"
+  folder="${WORK_FOLDER:-$HOME}"
+
+  [ "$BOTTOM_PANE" = "agents" ] && sync_mod
+
+  local ls_json first
+  ls_json="$("$app" ls)"
+  first="$(printf '%s' "$ls_json" | jq -r --arg n "$name" '.spaces[] | select(.name == $n) | .tabs[0].terminals[0].terminal' | head -1)"
+  if [ -n "$first" ]; then
+    "$app" do agent.focus --terminal "$first" >/dev/null
+    echo "이미 있는 공간을 보여 줍니다: $name"
+    if [ "$BOTTOM_PANE" = "agents" ]; then
+      local expected count
+      expected=1; [ -n "${FACTORY_FEED:-}" ] && expected=2
+      count="$(printf '%s' "$ls_json" | jq -r --arg n "$name" --arg t "$tab_name" '.spaces[] | select(.name == $n) | .tabs[] | select(.name == $t) | .terminals | length' | head -1)"
+      if [ -n "$count" ] && [ "$count" -gt "$expected" ]; then
+        echo "참고: 하단 셸 칸을 에이전트 관제 표로 바꾸려면 'herdr-statusboard replace-bottom'을 실행하세요."
+      fi
+    fi
+    return
+  fi
+
+  # 공장 피드가 있으면 공장이 메인, 환경 상태판은 오른쪽. 없으면 환경 상태판이 메인이다.
+  local main_cmd side_cmd=""
+  if [ -n "${FACTORY_FEED:-}" ]; then
+    main_cmd="factory"; side_cmd="env"
+  else
+    main_cmd="env"
+  fi
+
+  local out main_terminal main_pane
+  out="$("$app" do space.new --name "$name" --folder "$folder" --tab "$tab_name" \
+    --argv "$(argv "$main_cmd")")"
+  fail_if_error "$out"
+  # space.new는 terminal ID만 돌려주므로 ls에서 그 터미널의 pane을 찾는다.
+  main_terminal="$(printf '%s' "$out" | jq -r '.terminal // empty')"
+  main_pane="$("$app" ls | jq -r --arg t "$main_terminal" '.spaces[].tabs[].terminals[] | select(.terminal == $t) | .pane' | head -1)"
+  [ -n "$main_pane" ] || { echo "공간은 만들었지만 pane을 찾지 못했습니다: $out" >&2; exit 1; }
+
+  # 아래쪽 칸을 먼저 나눠야 하단 영역이 창 너비 전체를 차지한다.
+  if [ "$BOTTOM_PANE" = "agents" ]; then
+    out="$("$app" do pane.split --direction down --pane "$main_pane" --mod statusboard-agents)"
+    fail_if_error "$out"
+  elif [ "$BOTTOM_PANE" = "shell" ]; then
+    out="$("$app" do pane.split --direction down --pane "$main_pane")"
+    fail_if_error "$out"
+  fi
+
+  if [ -n "$side_cmd" ]; then
+    out="$("$app" do pane.split --direction right --pane "$main_pane" \
+      --argv "$(argv "$side_cmd")")"
+    fail_if_error "$out"
+  fi
+
+  [ "$BOTTOM_PANE" != "none" ] && "$app" do pane.resize --direction down --pane "$main_pane" --px "${TOP_PX:-300}" >/dev/null
+  [ -n "$side_cmd" ] && "$app" do pane.resize --direction right --pane "$main_pane" --px "${MAIN_PX:-120}" >/dev/null
+  echo "만들었습니다: $name"
+}
+
+cmd_replace_bottom() {
+  local no_focus=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --no-focus) no_focus=1 ;;
+      *) echo "알 수 없는 옵션: $1" >&2; exit 2 ;;
+    esac
+    shift
+  done
+
+  load_config
+  validate_bottom_pane
+  if [ "$BOTTOM_PANE" != "agents" ]; then
+    echo "설정의 BOTTOM_PANE이 '$BOTTOM_PANE'입니다. 에이전트 관제 표로 교체하려면 agents(기본값)로 두세요." >&2
+    exit 1
+  fi
+  command -v jq >/dev/null || { echo "jq가 필요합니다." >&2; exit 1; }
+  local app name tab_name
+  app="$(find_herdr)"
+  name="${SPACE_NAME:-상황판}"
+  tab_name="${TAB_NAME:-상황판}"
+
+  sync_mod
+
+  local ls_json tab_json count expected
+  ls_json="$("$app" ls)"
+  tab_json="$(printf '%s' "$ls_json" | jq -c --arg n "$name" --arg t "$tab_name" '.spaces[] | select(.name == $n) | .tabs[] | select(.name == $t)' | head -1)"
+  [ -n "$tab_json" ] || { echo "상황판 탭을 찾지 못했습니다: $name / $tab_name" >&2; exit 1; }
+
+  expected=1; [ -n "${FACTORY_FEED:-}" ] && expected=2
+  count="$(printf '%s' "$tab_json" | jq -r '.terminals | length')"
+  if [ "$count" -le "$expected" ]; then
+    echo "하단 칸이 이미 교체되어 있습니다: $name / $tab_name"
+    return 0
+  fi
+
+  local first_term bottom_term bottom_pane
+  first_term="$(printf '%s' "$tab_json" | jq -r '.terminals[0].terminal // empty')"
+  bottom_term="$(printf '%s' "$tab_json" | jq -r '.terminals[-1].terminal // empty')"
+  bottom_pane="$(printf '%s' "$tab_json" | jq -r '.terminals[-1].pane // empty')"
+  [ -n "$bottom_pane" ] || { echo "하단 칸 pane을 찾지 못했습니다." >&2; exit 1; }
+
+  local hc_bin info st fg non_flag_args
+  hc_bin="$(find_hc)" || {
+    echo "herdr-core(hc)를 찾지 못해 하단 터미널($bottom_term) 상태를 확인할 수 없어 닫지 않았습니다." >&2
+    exit 1
+  }
+  info="$("$hc_bin" get "$bottom_term" --json 2>/dev/null || true)"
+  if [ -z "$info" ]; then
+    echo "하단 터미널($bottom_term) 상태를 읽지 못해 닫지 않았습니다." >&2
+    exit 1
+  fi
+  st="$(printf '%s' "$info" | jq -r '.status.state // .status // empty')"
+  fg="$(printf '%s' "$info" | jq -r '.foreground.name // empty')"
+  non_flag_args="$(printf '%s' "$info" | jq -r '[(.foreground.argv // [])[1:][] | select(startswith("-") | not)] | length')"
+  if [ -n "$st" ]; then
+    echo "하단 터미널($bottom_term)에 실행 중인 에이전트 상태($st)가 있어 닫지 않았습니다." >&2
+    exit 1
+  fi
+  case "$fg" in
+    ""|zsh|bash|sh|fish|-zsh|-bash|-sh|-fish) ;;
+    *)
+      echo "하단 터미널($bottom_term)에서 '$fg'가 실행 중이라 닫지 않았습니다. 종료한 뒤 다시 실행하세요." >&2
+      exit 1
+      ;;
+  esac
+  if [ "${non_flag_args:-0}" -gt 0 ]; then
+    echo "하단 터미널($bottom_term)에서 셸 스크립트가 실행 중이라 닫지 않았습니다." >&2
+    exit 1
+  fi
+
+  local out
+  out="$("$app" do pane.split --direction down --pane "$bottom_pane" --mod statusboard-agents)"
+  fail_if_error "$out"
+  out="$("$app" do pane.close --pane "$bottom_pane")"
+  fail_if_error "$out"
+
+  if [ "$no_focus" -eq 0 ] && [ -n "$first_term" ]; then
+    "$app" do agent.focus --terminal "$first_term" >/dev/null
+  fi
+  echo "교체했습니다: $name / $tab_name 하단 칸 ($bottom_term → statusboard-agents)"
+}
+
+# Herdr 창에는 환경 변수를 넘길 수 없으므로 설정 경로를 argv에 담아 넘긴다.
+argv() {
+  jq -cn --arg cfg "HERDR_STATUSBOARD_CONFIG=$CONFIG" --arg s "$ROOT/bin/herdr-statusboard" --arg c "$1" \
+    '["/usr/bin/env", $cfg, $s, $c]'
+}
+
+fail_if_error() {
+  if printf '%s' "$1" | jq -e '.error' >/dev/null 2>&1; then echo "$1" >&2; exit 1; fi
+}
+
+cmd_init() {
+  local example="${1:-minimal}"
+  local file="$ROOT/examples/$example.conf"
+  [ -f "$file" ] || { echo "예시가 없습니다: $example" >&2; usage >&2; exit 1; }
+  if [ -e "$CONFIG" ]; then
+    echo "설정 파일이 이미 있습니다: $CONFIG (덮어쓰지 않습니다)" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$CONFIG")"
+  cp "$file" "$CONFIG"
+  echo "만들었습니다: $CONFIG ($example 예시). 값을 고친 뒤 'herdr-statusboard up'을 실행하세요."
+}
+
+load_config_if_exists() {
+  if [ -f "$CONFIG" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    . "$CONFIG"
+    set +a
+  fi
+}
+
+case "${1:-}" in
+  up) cmd_up ;;
+  replace-bottom) shift; cmd_replace_bottom "$@" ;;
+  env) shift; load_config; exec /bin/bash "$ROOT/lib/envboard.sh" "$@" ;;
+  factory)
+    shift; load_config
+    [ -n "${FACTORY_FEED:-}" ] || { echo "설정에 FACTORY_FEED가 없습니다." >&2; exit 1; }
+    exec python3 "$ROOT/lib/factoryboard.py" "$@" ;;
+  quota)
+    shift; load_config_if_exists
+    if [ -z "${QUOTA_PROVIDERS+x}" ]; then
+      export QUOTA_PROVIDERS="auto"
+    fi
+    exec python3 "$ROOT/lib/quotaboard.py" "$@" ;;
+  init) shift; cmd_init "$@" ;;
+  version|--version|-V) echo "herdr-statusboard $VERSION" ;;
+  ""|help|-h|--help) usage ;;
+  *) echo "알 수 없는 명령: $1" >&2; usage >&2; exit 2 ;;
+esac
