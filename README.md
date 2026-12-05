@@ -3,21 +3,21 @@
 [Herdr](https://github.com/herdrdev/herdr) 앱에 상황판 전용 공간(space)을 만듭니다. 위쪽에는 계속 갱신되는 상태판이, 아래쪽에는 작업 중인 에이전트들을 한눈에 보고 바로 이동·제어하는 에이전트 관제 표가 들어갑니다.
 
 ```
-┌ 공장 상황판 (메인, 15초마다) ───┬ 환경 상태판 (60초마다) ─┐
-│ 공장 상태·경보                  │ 명령 점검 (VPN, DB …)   │
-│ 내 차례 / 에이전트 작업 중 /     │ HTTP 헬스 · Jenkins     │
-│ 답 대기 / 최근 실행 / 예약 문제  │ 개인 구독 한도 (30분마다)│
-├─────────────────────────────────┴─────────────────────────┤
-│ 에이전트 관제 표 (실시간 동작 · 클릭 즉시 이동 · 즉석 제어) │
-└────────────────────────────────────────────────────────────┘
+┌ 공장 상황판 (메인, 15초마다) ─┬ 환경 상태판 (60초마다) ─┬ 구독 한도 (30분마다) ─┐
+│ 공장 상태·경보                │ 명령 점검 (VPN, DB …)   │ Claude Code · Codex   │
+│ 내 차례 / 에이전트 작업 중 /   │ HTTP 헬스 · Jenkins     │ AGY · Kiro            │
+│ 답 대기 / 최근 실행 / 예약 문제│ 포트                    │ 계정별 사용률         │
+├───────────────────────────────┴─────────────────────────┴───────────────────────┤
+│ 에이전트 관제 표 (실시간 동작 · 클릭 즉시 이동 · 즉석 제어)                      │
+└──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-공장 피드(`FACTORY_FEED`)를 설정하지 않으면 환경 상태판이 메인 창이 되고, 오른쪽 창은 만들지 않습니다.
+공장 피드(`FACTORY_FEED`)를 설정하지 않으면 환경 상태판이 메인 창이 되고, 그 오른쪽에 구독 한도 칸만 둡니다. 구독 한도는 `QUOTA_PANE="inline"`으로 환경 상태판 안에 합칠 수 있습니다.
 
 ## 필요한 것
 
 - macOS의 Herdr 앱. `/Applications/Herdr.app`에 없거나 `herdr-app`이 PATH에 없으면 설정에 `HERDR_APP`을 지정합니다.
-- `curl`, `jq`, `perl`, Python 3.9 이상. macOS 기본 bash 3.2에서 동작합니다.
+- 소스에서 설치하려면 Rust 1.88 이상과 Cargo, macOS Command Line Tools가 필요합니다. 설정과 사용자 점검 명령은 macOS 기본 bash 3.2에서 실행합니다. 포트를 확인하려면 `lsof`가 필요합니다.
 - 선택: Jenkins 잡을 보려면 `jk` CLI가 필요하고, 예약을 보려면 `herdr-sched`가 필요합니다. 개인 구독 한도는 모두 **읽기 전용**으로 조회합니다. Claude Code는 `claude-swap` 로컬 캐시(`~/.claude-swap-backup/cache/usage.json`) 또는 `~/.claude/.credentials.json`(macOS 키체인 포함)의 읽기 전용 usage GET을 사용하고, Codex는 `$CODEX_HOME`의 계정·인증 파일로 읽기 전용 usage GET을 호출하거나 `$CODEX_HOME/sessions`의 최근 한도 기록을 읽습니다. AGY는 공식 `agy` CLI의 `/usage` 패널을 PTY로 열어 한도만 읽고 바로 닫습니다(대화 파일·설정 변경 없음). Kiro는 `kiro-cli` SQLite DB에서 저장된 토큰·프로필을 읽기 전용으로 읽어 AWS Q `getUsageLimits` GET을 호출합니다. 모든 공급자에서 현재 활성화된 계정은 `*`와 `[활성]` 배지로 표시하며, 토큰 갱신이나 계정 전환은 수행하지 않습니다.
 
 ## 설치
@@ -25,7 +25,7 @@
 ```sh
 git clone https://github.com/cskwork/herdr-statusboard-public.git
 cd herdr-statusboard-public
-./install.sh                       # ~/.local/bin/herdr-statusboard 링크 + Herdr 패널 설치
+./install.sh                       # 릴리스 빌드 후 ~/.local/bin/herdr-statusboard 링크
 herdr-statusboard init
 $EDITOR ~/.config/herdr-statusboard/config
 herdr-statusboard up
@@ -33,13 +33,15 @@ herdr-statusboard up
 
 `up`은 공간이 이미 있으면 새로 만들지 않고, 그 공간을 보여 주기만 합니다. 지울 때는 `./install.sh --uninstall`을 실행합니다. 이때 설정 파일은 지우지 않습니다.
 
+`src/`에 CLI와 세 상태판의 Rust 코드가 있습니다. 설치 링크는 `target/release/herdr-statusboard`를 가리킵니다. 실행 파일에 `examples/`의 설정 예시와 `mods/statusboard-agents/`의 Herdr 패널을 포함합니다. `scripts/parity.sh`는 기존 구현과 새 실행 파일을 격리된 설정에서 비교합니다.
+
 ## 명령
 
 | 명령 | 하는 일 |
 |------|---------|
 | `herdr-statusboard up` | Herdr에 상황판 공간을 만든다 |
 | `herdr-statusboard replace-bottom [--no-focus]` | 이미 열려 있는 상황판의 하단 셸 칸을 에이전트 관제 표로 교체한다 |
-| `herdr-statusboard env [--once]` | 환경 상태판 (구독 한도 섹션 포함) |
+| `herdr-statusboard env [--once]` | 환경 상태판 (`QUOTA_PANE="inline"`이면 구독 한도 섹션 포함) |
 | `herdr-statusboard factory [--once]` | 공장 상황판 |
 | `herdr-statusboard quota [--once\|--json]` | 개인 구독 한도만 단독으로 표시한다 (기본 30분 주기) |
 | `herdr-statusboard init [EXAMPLE]` | 예시 설정을 복사한다 (기본: `minimal`). 이미 있으면 덮어쓰지 않는다 |
@@ -66,6 +68,7 @@ herdr-statusboard up
 | `FACTORY_HEALTH_TITLE` | 문자열 (기본 `감시`) | 피드 `health[]` 중 한 줄로 보여 줄 섹션입니다 |
 | `SCHED_CMD` | herdr-sched 경로 | herdr-sched의 `ls --json` 출력 형식을 읽습니다. 실패하거나 멈춘 예약만 보여 줍니다 |
 | `BOTTOM_PANE` | `agents` \| `shell` \| `none` | 기본 `agents`는 하단 칸에 실시간 에이전트 관제 표(`statusboard-agents`)를 띄웁니다. `shell`은 기존 빈 셸, `none`은 하단 분할 없음 |
+| `QUOTA_PANE` | `side` \| `inline` | 기본 `side`는 구독 한도를 위쪽 줄 맨 오른쪽 별도 칸에 띄우고 환경 상태판에서는 뺍니다. `inline`은 예전처럼 환경 상태판 안 섹션으로 보여 줍니다. `QUOTA_PROVIDERS`가 비어 있으면 둘 다 숨깁니다 |
 
 `COMMAND_CHECKS`의 명령은 `bash -c`로 실행되고, 설정 파일의 변수를 그대로 쓸 수 있습니다(설정은 모두 환경 변수로 넘어갑니다). `#`으로 시작하는 줄과 빈 줄은 건너뜁니다. 점검 하나는 `CHECK_TIMEOUT`초(기본 15초)가 지나면 자식 프로세스까지 함께 종료되고, "시간 초과"로 표시됩니다.
 
@@ -76,4 +79,3 @@ herdr-statusboard up
 - **읽기 전용 및 명시적 제어:** 상단 상태판(`factory`, `env`, `quota`)은 읽기 전용입니다. 하단 에이전트 관제 표(`statusboard-agents`)도 평소에는 에이전트 화면(`hc read`)을 읽기만 하며, 사용자가 직접 행이나 제어 버튼을 눌렀을 때만 이동(`pane.focus`)·겹쳐 보기(`terminal.peek`)·메시지 전송(`hc send`)·2단계 확인 후 중단(`hc interrupt`)을 실행합니다.
 - **비밀값:** 비밀번호와 토큰은 설정 파일에 적지 않습니다. 각 도구가 쓰는 자격증명 파일이나 키체인을 그대로 쓰게 하세요.
 - **포트:** sudo 없이 `lsof`를 쓰므로 다른 사용자(예: root)가 연 포트는 닫힌 것으로 보입니다.
-- **임시 파일:** 화면 임시 파일은 `$TMPDIR/herdr-statusboard.*`에 두고, 상태판이 끝나면 지웁니다.
