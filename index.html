@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Herdr Statusboard · 여러 에이전트를 한 화면에서</title>
+<meta name="description" content="Herdr 앱에 상황판 공간을 만들어 환경 점검, 구독 한도, 에이전트 상태를 한 화면에 모읍니다. 자주 쓰는 문구는 Snippets에 저장해 터미널에 붙여 넣습니다.">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#e8eae4">
+<link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#demo">예시 화면으로 건너뛰기</a>
+
+<header class="masthead">
+  <a class="wordmark" href="./" aria-label="Herdr Statusboard 처음으로">
+    <svg class="wordmark__mark" viewBox="0 0 20 20" aria-hidden="true"><rect x="1" y="1" width="18" height="18" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M1 8.5h18M7.5 8.5V19" stroke="currentColor" stroke-width="1.6"/><rect x="10" y="11.5" width="6" height="2" rx="1" fill="currentColor"/></svg>
+    herdr-statusboard
+  </a>
+  <nav class="masthead__nav" aria-label="주요 메뉴">
+    <a href="#demo">예시 화면</a>
+    <a href="#install">설치</a>
+    <a href="https://github.com/cskwork/herdr-statusboard-public">GitHub</a>
+    <a class="masthead__release" href="https://github.com/cskwork/herdr-statusboard-public/releases/tag/v0.8.0">v0.8.0</a>
+  </nav>
+</header>
+
+<main>
+  <section class="cover" aria-labelledby="cover-title">
+    <div class="cover__head">
+      <h1 id="cover-title">에이전트 작업을<br>한눈에 확인하세요.</h1>
+      <div class="cover__side">
+        <p>Herdr 앱에 상황판 공간을 만듭니다. 환경 점검, 구독 한도, 에이전트 상태가 한 화면에 모이고, 자주 쓰는 문구는 Snippets에서 바로 터미널에 넣습니다.</p>
+        <p class="cover__actions">
+          <a class="btn btn--signal" href="#demo">데모 체험하기</a>
+          <a class="btn btn--line" href="#install">설치 명령 보기</a>
+        </p>
+      </div>
+    </div>
+
+    <figure class="exhibit" id="demo" aria-labelledby="demo-caption">
+      <figcaption id="demo-caption" class="exhibit__caption">
+        <span><strong>상황판 데모</strong> · 예시 데이터입니다. Snippets 탭에서 문구를 골라 예시 터미널에 붙여 넣어 보세요.</span>
+      </figcaption>
+
+      <div class="app">
+        <div class="app__bar">
+          <span class="app__space" aria-hidden="true">공간 · 상황판</span>
+          <div class="app__tabs" role="tablist" aria-label="예시 화면 보기">
+            <button type="button" role="tab" id="tab-board" aria-controls="view-board" aria-selected="true">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2" width="13" height="12" rx="2"/><path d="M1.5 7h13M6 7v7"/></svg>
+              상황판
+            </button>
+            <button type="button" role="tab" id="tab-snippets" aria-controls="view-snippets" aria-selected="false" tabindex="-1">
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>
+              Snippets
+            </button>
+          </div>
+        </div>
+
+        <!-- Status board view -->
+        <div class="view view--board" id="view-board" role="tabpanel" aria-labelledby="tab-board" tabindex="0">
+          <div class="board">
+            <section class="pane pane--factory" aria-labelledby="p-factory">
+              <h2 class="pane__title" id="p-factory">공장 상황판 <span>15초마다</span></h2>
+              <p class="pane__lead"><span class="dot dot--warn" aria-hidden="true"></span>상태 주의 · 경보 1건</p>
+              <dl class="kv">
+                <div><dt>내 차례</dt><dd><b>1</b> checkout-flow 리뷰 승인 대기</dd></div>
+                <div><dt>에이전트 작업 중</dt><dd><b>3</b> api-refactor, docs-sync, e2e-fix</dd></div>
+                <div><dt>답 대기</dt><dd><b>1</b> infra-cost 질문 1건</dd></div>
+                <div><dt>최근 실행</dt><dd>nightly-lint 성공 · 14:20</dd></div>
+                <div><dt>예약 문제</dt><dd class="is-err">weekly-report 실패 · 09:00</dd></div>
+              </dl>
+            </section>
+
+            <section class="pane pane--env" aria-labelledby="p-env">
+              <h2 class="pane__title" id="p-env">환경 상태판 <span>60초마다</span></h2>
+              <ul class="checks">
+                <li><span class="dot dot--ok" aria-hidden="true"></span><span class="checks__name">VPN</span><span class="checks__val">연결됨</span><span class="sr">정상</span></li>
+                <li><span class="dot dot--ok" aria-hidden="true"></span><span class="checks__name">DB 연결</span><span class="checks__val">pg 응답 12ms</span><span class="sr">정상</span></li>
+                <li><span class="dot dot--ok" aria-hidden="true"></span><span class="checks__name">staging /health</span><span class="checks__val">200</span><span class="sr">정상</span></li>
+                <li><span class="dot dot--warn" aria-hidden="true"></span><span class="checks__name">Jenkins web-build</span><span class="checks__val">진행 중</span><span class="sr">진행 중</span></li>
+                <li><span class="dot dot--ok" aria-hidden="true"></span><span class="checks__name">포트 3000</span><span class="checks__val">열림</span><span class="sr">정상</span></li>
+                <li><span class="dot dot--err" aria-hidden="true"></span><span class="checks__name">포트 8080</span><span class="checks__val">닫힘</span><span class="sr">문제</span></li>
+              </ul>
+            </section>
+
+            <section class="pane pane--quota" aria-labelledby="p-quota">
+              <div class="pane__row">
+                <h2 class="pane__title" id="p-quota">구독 한도 <span>30분마다</span></h2>
+                <div class="seg" role="group" aria-label="한도 표시 방식">
+                  <button type="button" data-metric="used" aria-pressed="true">사용률</button>
+                  <button type="button" data-metric="remaining" aria-pressed="false">남은 한도</button>
+                </div>
+              </div>
+              <ul class="quota" id="quota-list"></ul>
+              <p class="pane__note">70% 이상 사용은 노랑, 90% 이상은 빨강입니다.</p>
+            </section>
+
+            <section class="pane pane--agents" aria-labelledby="p-agents">
+              <h2 class="pane__title" id="p-agents">에이전트 관제 표 <span>실시간</span></h2>
+              <div class="agents-scroll" tabindex="0" role="region" aria-label="에이전트 관제 표, 가로로 스크롤할 수 있습니다">
+                <table class="agents">
+                  <thead>
+                    <tr><th scope="col">칸</th><th scope="col">에이전트</th><th scope="col">상태</th><th scope="col">마지막 출력</th><th scope="col">경과</th><th scope="col"><span class="sr">동작</span></th></tr>
+                  </thead>
+                  <tbody id="agent-rows"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- Snippets view -->
+        <div class="view view--snippets" id="view-snippets" role="tabpanel" aria-labelledby="tab-snippets" tabindex="0" hidden>
+          <div class="split">
+            <section class="term" aria-labelledby="term-title">
+              <div class="term__head">
+                <h2 class="term__title" id="term-title">터미널 · <span id="term-target">api-refactor</span></h2>
+                <label class="term__pick">
+                  <span class="sr">문구를 넣을 에이전트 칸</span>
+                  <select id="target-select"></select>
+                </label>
+              </div>
+              <ol class="term__log" id="term-log" aria-label="예시 터미널 출력" aria-live="polite"></ol>
+              <div class="term__input">
+                <label for="term-input" class="term__prompt">입력</label>
+                <textarea id="term-input" rows="2" spellcheck="false" placeholder="Snippets에서 Paste를 누르면 여기에 문구가 들어갑니다"></textarea>
+                <div class="term__keys">
+                  <button type="button" class="key" id="term-enter">Enter</button>
+                  <button type="button" class="key key--quiet" id="term-clear">지우기</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="snip" aria-labelledby="snip-title">
+              <div class="snip__head">
+                <h2 id="snip-title">Snippets <span id="snip-count"></span></h2>
+                <button type="button" class="chip" id="add-toggle" aria-expanded="false" aria-controls="add-form">+ Add</button>
+                <button type="button" class="chip chip--light" id="analyze">Analyze</button>
+              </div>
+
+              <form class="add" id="add-form" hidden>
+                <label>제목<input name="title" required maxlength="40" autocomplete="off"></label>
+                <label>문구<textarea name="text" rows="2" required maxlength="200"></textarea></label>
+                <div class="add__row">
+                  <button type="submit" class="chip chip--light">저장</button>
+                  <button type="button" class="chip" id="add-cancel">취소</button>
+                </div>
+              </form>
+
+              <div class="snip__tools">
+                <label class="snip__filter"><span class="sr">문구 검색</span><input type="search" id="snip-filter" placeholder="문구 검색…" autocomplete="off"></label>
+                <label class="snip__model"><span class="sr">분석 모델</span>
+                  <select id="model-select">
+                    <option value="local">Local</option>
+                    <option value="haiku">haiku</option>
+                    <option value="other">다른 모델</option>
+                  </select>
+                </label>
+                <button type="button" class="chip" id="auto-toggle" aria-pressed="false">Auto: 꺼짐</button>
+              </div>
+
+              <ul class="snip__list" id="snip-list"></ul>
+              <p class="snip__empty" id="snip-empty" hidden>검색어와 맞는 문구가 없습니다.</p>
+
+              <div class="confirm" id="send-confirm" hidden role="group" aria-labelledby="confirm-text">
+                <p id="confirm-text"></p>
+                <div class="confirm__row">
+                  <button type="button" class="chip chip--signal" id="confirm-send">보내고 Enter</button>
+                  <button type="button" class="chip" id="confirm-cancel">취소</button>
+                </div>
+              </div>
+
+              <p class="snip__foot" id="model-note"></p>
+            </section>
+          </div>
+        </div>
+
+        <p class="app__status" id="demo-status" role="status" aria-live="polite">예시 화면입니다. 상황판과 Snippets 탭을 눌러 보세요.</p>
+      </div>
+    </figure>
+  </section>
+
+  <section class="spread" aria-labelledby="layout-title">
+    <h2 id="layout-title">한 공간, 네 칸.</h2>
+    <p class="spread__intro"><code>herdr-statusboard up</code>은 Herdr에 상황판 공간을 하나 만듭니다. 공간이 이미 있으면 새로 만들지 않고 그 공간을 보여 줍니다.</p>
+    <dl class="ledger">
+      <div>
+        <dt>공장 상황판</dt>
+        <dd class="ledger__beat">15초</dd>
+        <dd>공장 상태와 경보, 내 차례, 작업 중인 에이전트, 답 대기, 최근 실행, 예약 문제를 보여 줍니다. <code>FACTORY_FEED</code>를 설정하지 않으면 환경 상태판이 메인 창이 됩니다.</dd>
+      </div>
+      <div>
+        <dt>환경 상태판</dt>
+        <dd class="ledger__beat">60초</dd>
+        <dd>VPN, DB 같은 명령 점검, HTTP 헬스, Jenkins 잡, 포트를 확인합니다. 점검 하나가 15초를 넘기면 자식 프로세스까지 종료하고 “시간 초과”로 표시합니다.</dd>
+      </div>
+      <div>
+        <dt>구독 한도</dt>
+        <dd class="ledger__beat">30분</dd>
+        <dd>설치된 Claude Code, Codex, AGY, Kiro를 찾아 5시간·주간·월간 사용률을 읽기 전용으로 조회합니다.</dd>
+      </div>
+      <div>
+        <dt>에이전트 관제 표</dt>
+        <dd class="ledger__beat">실시간</dd>
+        <dd>평소에는 에이전트 화면을 읽기만 합니다. 사용자가 행이나 버튼을 직접 눌렀을 때만 이동, 겹쳐 보기, 메시지 전송을 실행하고, 중단은 2단계 확인을 거칩니다.</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section class="notes" aria-labelledby="snip-about">
+    <div class="notes__col">
+      <h2 id="snip-about">자주 쓰는 문구를 터미널에 붙여 넣으세요.</h2>
+      <p>탭 표시줄에서 Snippets를 열고 <b>+ Add</b>로 자주 쓰는 문구를 저장합니다. <b>Paste</b>는 현재 터미널에 문구만 입력하고, <b>Send</b>는 Enter까지 입력합니다.</p>
+    </div>
+    <div class="notes__col">
+      <h3>문구를 분석할 모델을 선택하세요.</h3>
+      <p><b>Analyze</b>는 로컬 프롬프트 기록에서 반복 문구를 모읍니다. 모델에서 <b>Local</b>을 고르면 로컬 빈도만 사용합니다. 다른 모델을 고르면 추출한 후보 문구를 그 모델에 보냅니다.</p>
+      <p>예약 분석은 기본으로 꺼져 있고, <b>Auto</b>에서 직접 켜야 합니다.</p>
+    </div>
+  </section>
+
+  <section class="install" id="install" aria-labelledby="install-title">
+    <div class="install__intro">
+      <h2 id="install-title">설치</h2>
+      <p>상황판과 Snippets가 함께 설치됩니다. 최신 릴리스는 <a href="https://github.com/cskwork/herdr-statusboard-public/releases/tag/v0.8.0">v0.8.0</a>입니다.</p>
+      <h3>먼저 준비할 것</h3>
+      <ul class="prereq">
+        <li>macOS와 Herdr 데스크톱 앱. 설치 전에 Herdr를 <b>한 번 열어</b> 기본 레이아웃을 준비합니다.</li>
+        <li>Rust 1.88 이상과 Cargo</li>
+        <li>Python 3.9 이상</li>
+        <li>macOS Command Line Tools</li>
+      </ul>
+    </div>
+
+    <div class="install__cmds">
+      <div class="cmd">
+        <div class="cmd__head">
+          <h3 id="fresh-title">처음 설치</h3>
+          <button type="button" class="copy" data-copy="fresh-cmd" aria-describedby="fresh-title">명령 복사</button>
+        </div>
+        <pre class="cmd__body" id="fresh-cmd" tabindex="0" aria-labelledby="fresh-title"><code>git clone https://github.com/cskwork/herdr-statusboard-public.git
+cd herdr-statusboard-public
+./install.sh
+herdr-statusboard init
+herdr-statusboard up</code></pre>
+        <p class="cmd__status" data-status-for="fresh-cmd" role="status" aria-live="polite"></p>
+        <p class="cmd__hint"><code>init</code>은 예시 설정을 <code>~/.config/herdr-statusboard/config</code>에 복사합니다. 이미 있으면 덮어쓰지 않습니다.</p>
+      </div>
+
+      <div class="cmd">
+        <div class="cmd__head">
+          <h3 id="update-title">이미 받은 저장소 업데이트</h3>
+          <button type="button" class="copy" data-copy="update-cmd" aria-describedby="update-title">명령 복사</button>
+        </div>
+        <pre class="cmd__body" id="update-cmd" tabindex="0" aria-labelledby="update-title"><code>git pull --ff-only &amp;&amp; ./install.sh</code></pre>
+        <p class="cmd__status" data-status-for="update-cmd" role="status" aria-live="polite"></p>
+      </div>
+
+      <p class="install__more">지울 때는 <code>./install.sh --uninstall</code>을 실행합니다. 설정 파일은 지우지 않습니다. 설정 항목은 <a href="https://github.com/cskwork/herdr-statusboard-public#readme">저장소 README</a>에 있습니다.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="colophon">
+  <p><a href="https://github.com/cskwork/herdr-statusboard-public">github.com/cskwork/herdr-statusboard-public</a></p>
+  <p>이 페이지의 예시 화면과 데이터는 설명을 위해 만든 것이며 실제 계정이나 작업이 아닙니다. 이 페이지는 외부 글꼴, 추적 코드, 네트워크 요청을 쓰지 않습니다.</p>
+</footer>
+
+<script src="app.js" defer></script>
+</body>
+</html>
