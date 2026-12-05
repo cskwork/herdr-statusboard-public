@@ -17,6 +17,7 @@ TARGET="$ROOT/target"
 BINARY="$TARGET/release/herdr-statusboard"
 
 if [ "${1:-}" = "--uninstall" ]; then
+  "$ROOT/snippets/install.sh" --uninstall
   if [ -L "$LINK" ]; then rm "$LINK"; echo "지웠습니다: $LINK"; else echo "링크가 없습니다: $LINK"; fi
   if [ -d "$MOD_DST" ] && [ ! -L "$MOD_DST" ] && [ -f "$MARKER" ]; then
     rm -rf "$MOD_DST"
@@ -33,14 +34,19 @@ if [ -e "$LINK" ] && [ ! -L "$LINK" ]; then
   exit 1
 fi
 (cd "$ROOT" && CARGO_TARGET_DIR="$TARGET" cargo build --release --locked)
-ln -sfn "$BINARY" "$LINK"
-echo "설치했습니다: $LINK -> $BINARY"
 
 if [ -d "$MOD_SRC" ]; then
   if [ -L "$MOD_DST" ] || { [ -e "$MOD_DST" ] && [ ! -f "$MARKER" ]; }; then
     echo "관리 대상이 아닌 패널 경로가 이미 있습니다: $MOD_DST (직접 확인 후 옮기세요)" >&2
     exit 1
   fi
+fi
+
+"$ROOT/snippets/install.sh"
+ln -sfn "$BINARY" "$LINK"
+echo "설치했습니다: $LINK -> $BINARY"
+
+if [ -d "$MOD_SRC" ]; then
   mkdir -p "$MOD_DST"
   cp "$MOD_SRC/mod.json" "$MOD_DST/mod.json"
   cp "$MOD_SRC/main.js" "$MOD_DST/main.js"

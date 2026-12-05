@@ -43,7 +43,7 @@ def normalize(data, version=False):
     data = re.sub(r"\d\d:\d\d(?= 확인)".encode(), b"<clock>", data)
     data = re.sub(rb'("checkedAt": ")[^"\n]+(")', rb"\1<clock>\2", data)
     if version:
-        data = re.sub(rb"(?m)^herdr-statusboard (?:0\.6\.0|0\.7\.0)$", b"herdr-statusboard <version>", data)
+        data = re.sub(rb"(?m)^herdr-statusboard (?:0\.6\.0|0\.8\.0)$", b"herdr-statusboard <version>", data)
     return data
 
 
@@ -201,7 +201,7 @@ class Suite:
                     result = run_captured(binary, args, env, work)
                 code, stdout, stderr = result
                 if version:
-                    expected = b"0.6.0" if binary == OLD else b"0.7.0"
+                    expected = b"0.6.0" if binary == OLD else b"0.8.0"
                     assert b"herdr-statusboard " + expected in stdout + stderr
                 if expect:
                     assert code == expect[0], (code, stdout, stderr)

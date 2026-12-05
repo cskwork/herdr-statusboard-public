@@ -2,6 +2,8 @@
 
 [Herdr](https://github.com/herdrdev/herdr) 앱에 상황판 전용 공간(space)을 만듭니다. 위쪽에는 계속 갱신되는 상태판이, 아래쪽에는 작업 중인 에이전트들을 한눈에 보고 바로 이동·제어하는 에이전트 관제 표가 들어갑니다.
 
+[상황판과 Snippets 데모](https://cskwork.github.io/herdr-statusboard-public/) · [최신 릴리스](https://github.com/cskwork/herdr-statusboard-public/releases/latest)
+
 ```
 ┌ 공장 상황판 (메인, 15초마다) ─┬ 환경 상태판 (60초마다) ─┬ 구독 한도 (30분마다) ─┐
 │ 공장 상태·경보                │ 명령 점검 (VPN, DB …)   │ Claude Code · Codex   │
@@ -17,7 +19,7 @@
 ## 필요한 것
 
 - macOS의 Herdr 앱. `/Applications/Herdr.app`에 없거나 `herdr-app`이 PATH에 없으면 설정에 `HERDR_APP`을 지정합니다.
-- 소스에서 설치하려면 Rust 1.88 이상과 Cargo, macOS Command Line Tools가 필요합니다. 설정과 사용자 점검 명령은 macOS 기본 bash 3.2에서 실행합니다. 포트를 확인하려면 `lsof`가 필요합니다.
+- 소스에서 설치하려면 Python 3.9 이상, Rust 1.88 이상과 Cargo, macOS Command Line Tools가 필요합니다. 설정과 사용자 점검 명령은 macOS 기본 bash 3.2에서 실행합니다. 포트를 확인하려면 `lsof`가 필요합니다.
 - 선택: Jenkins 잡을 보려면 `jk` CLI가 필요하고, 예약을 보려면 `herdr-sched`가 필요합니다. 개인 구독 한도는 모두 **읽기 전용**으로 조회합니다. Claude Code는 `claude-swap` 로컬 캐시(`~/.claude-swap-backup/cache/usage.json`) 또는 `~/.claude/.credentials.json`(macOS 키체인 포함)의 읽기 전용 usage GET을 사용하고, Codex는 `$CODEX_HOME`의 계정·인증 파일로 읽기 전용 usage GET을 호출하거나 `$CODEX_HOME/sessions`의 최근 한도 기록을 읽습니다. AGY는 공식 `agy` CLI의 `/usage` 패널을 PTY로 열어 한도만 읽고 바로 닫습니다(대화 파일·설정 변경 없음). Kiro는 `kiro-cli` SQLite DB에서 저장된 토큰·프로필을 읽기 전용으로 읽어 AWS Q `getUsageLimits` GET을 호출합니다. 모든 공급자에서 현재 활성화된 계정은 `*`와 `[활성]` 배지로 표시하며, 토큰 갱신이나 계정 전환은 수행하지 않습니다.
 
 ## 설치
@@ -25,11 +27,15 @@
 ```sh
 git clone https://github.com/cskwork/herdr-statusboard-public.git
 cd herdr-statusboard-public
-./install.sh                       # 릴리스 빌드 후 ~/.local/bin/herdr-statusboard 링크
+./install.sh                       # 상황판과 Snippets를 함께 설치
 herdr-statusboard init
 $EDITOR ~/.config/herdr-statusboard/config
 herdr-statusboard up
 ```
+
+처음 설치하기 전에 Herdr 앱을 한 번 열어 기본 레이아웃을 준비하세요. 설치 후 탭 표시줄에서 **Snippets**를 열고 **+ Add**로 자주 쓰는 문구를 저장할 수 있습니다. **Paste**는 현재 터미널에 문구를 입력하고, **Send**는 Enter까지 입력합니다.
+
+업데이트하려면 이 저장소에서 `git pull --ff-only && ./install.sh`를 실행하세요. 단독 설치본에서 예약 분석을 사용했다면 기존 패널의 **Auto**를 끄고 업데이트한 뒤 다시 켜세요. 분석 모델과 저장 방식은 [Snippets 사용법](snippets/README.md)에 나와 있습니다.
 
 `up`은 공간이 이미 있으면 새로 만들지 않고, 그 공간을 보여 주기만 합니다. 지울 때는 `./install.sh --uninstall`을 실행합니다. 이때 설정 파일은 지우지 않습니다.
 

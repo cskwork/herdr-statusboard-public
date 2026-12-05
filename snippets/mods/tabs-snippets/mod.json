@@ -1,0 +1,11 @@
+{
+  "place": "none",
+  "title": "Tabs (with Snippets)",
+  "palette": [
+    {
+      "title": "Prompt Snippets",
+      "command": "tabs-snippets.open-snippets",
+      "words": "snippets phrases prompts top 10"
+    }
+  ]
+}
