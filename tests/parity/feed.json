@@ -1,0 +1,23 @@
+{
+  "status": {"state": "running", "text": "공장 가동", "lanes": {"busy": 2, "total": 3}, "nextRunAt": "2026-01-02T03:04:00Z"},
+  "alerts": [{"level": "bad", "text": "실패 경보", "since": "2026-01-02T03:04:00Z"}, {"level": "warn", "text": "대기 경보"}],
+  "items": {
+    "AGENT-02": {"turn": "agent", "chip": "작업", "service": "서비스 이름", "nextStep": "검토", "updatedAt": "2026-01-02T03:05:00Z"},
+    "AGENT-01": {"turn": "agent", "chip": "작업", "service": "서버🥵·é"},
+    "OWNER-01": {"turn": "you", "chip": "대기", "service": "서비스", "waitingText": "긴 설명은 화면의 열 너비에 맞춰 자른다", "nextStep": "배포"},
+    "BLOCK": {"turn": "blocked", "chip": "중단", "service": "인터페이스"},
+    "QA-01": {"turn": "others", "chip": "검토"},
+    "OTHER": {"turn": "none"}
+  },
+  "health": [{"title": "숨김", "rows": [{"label": "skip"}]}, {"title": "감시", "rows": [
+    {"level": "ok", "label": "워커", "value": "정상"},
+    {"level": "warn", "label": "대기", "value": "2"},
+    {"label": "노드"},
+    {"level": "unknown", "label": "미분류"}
+  ]}],
+  "runs": [
+    {"outcome": "succeeded", "startedAt": "2026-01-02T03:04:00Z", "key": "TASK-1", "label": "정상", "costUsd": 1.25},
+    {"outcome": "failed", "key": "TASK-2", "label": "실패", "costUsd": 0.125},
+    {"outcome": "skipped", "label": "건너뜀"}
+  ]
+}

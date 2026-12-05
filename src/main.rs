@@ -1,0 +1,213 @@
+mod common;
+mod east_asian_width;
+mod envboard;
+mod factory;
+mod herdr;
+mod quota;
+
+use common::{Config, Exit, Result};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+include!(concat!(env!("OUT_DIR"), "/examples.rs"));
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+// The inline collector inherits the sourced configuration without evaluating it again.
+const QUOTA_SECTION_ARG0: &str = "herdr-statusboard quota section";
+
+fn config_path(cfg: &Config) -> PathBuf {
+    let xdg = cfg.home().join(".config");
+    let path = Path::new(cfg.default("XDG_CONFIG_HOME", &xdg.to_string_lossy()))
+        .join("herdr-statusboard/config");
+    let path =
+        Path::new(cfg.default("HERDR_STATUSBOARD_CONFIG", &path.to_string_lossy())).to_owned();
+    if path.is_absolute() {
+        path
+    } else {
+        PathBuf::from(cfg.default("PWD", &cfg.cwd.to_string_lossy())).join(path)
+    }
+}
+
+fn usage(path: &Path) -> String {
+    let examples = EXAMPLES
+        .iter()
+        .map(|(name, _)| format!("{name} "))
+        .collect::<String>();
+    format!("herdr-statusboard {VERSION}
+
+Usage:
+  herdr-statusboard up                          Herdr에 상황판 공간을 만든다 (이미 있으면 보여 주기만 한다)
+  herdr-statusboard replace-bottom [--no-focus] 이미 열려 있는 상황판의 하단 셸 칸을 에이전트 관제 표로 교체한다
+  herdr-statusboard env [--once]                환경 상태판 (명령·HTTP·Jenkins·포트·구독 한도)
+  herdr-statusboard factory [--once]            공장 상황판 (FACTORY_FEED 피드와 herdr-sched 예약)
+  herdr-statusboard quota [--once|--json]       개인 구독 한도 (Claude Code·Codex·AGY·Kiro · 기본 30분 주기)
+  herdr-statusboard init [EXAMPLE]              예시 설정을 설정 파일로 복사한다 (기본: minimal)
+  herdr-statusboard version
+
+설정 파일: {}
+예시: {examples}
+", path.display())
+}
+
+fn init(path: &Path, example: &str) -> Result {
+    let example = if example.is_empty() {
+        "minimal"
+    } else {
+        example
+    };
+    let Some((_, bytes)) = EXAMPLES.iter().find(|(name, _)| *name == example) else {
+        return Err(Exit::new(
+            1,
+            format!(
+                "예시가 없습니다: {example}\n{}",
+                usage(path).trim_end_matches('\n')
+            ),
+        ));
+    };
+    let refuse = || {
+        Exit::new(
+            1,
+            format!(
+                "설정 파일이 이미 있습니다: {} (덮어쓰지 않습니다)",
+                path.display()
+            ),
+        )
+    };
+    if path.exists() {
+        return Err(refuse());
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("/"));
+    fs::create_dir_all(parent)
+        .map_err(|err| Exit::new(1, format!("mkdir: {}: {err}", parent.display())))?;
+    let mut out = OpenOptions::new()
+        .mode(0o644)
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                refuse()
+            } else {
+                Exit::new(1, format!("cp: {}: {err}", path.display()))
+            }
+        })?;
+    out.write_all(bytes)
+        .map_err(|err| Exit::new(1, format!("cp: {}: {err}", path.display())))?;
+    println!(
+        "만들었습니다: {} ({example} 예시). 값을 고친 뒤 'herdr-statusboard up'을 실행하세요.",
+        path.display()
+    );
+    Ok(())
+}
+
+fn validate_pane<'a>(cfg: &'a Config, key: &str, allowed: &[&'a str]) -> Result<&'a str> {
+    let value = cfg.default(key, allowed[0]);
+    if allowed.contains(&value) {
+        return Ok(value);
+    }
+    Err(Exit::new(
+        2,
+        format!(
+            "설정 오류: {key} 값은 {} 중 하나여야 합니다: '{value}'",
+            allowed.join(", ")
+        ),
+    ))
+}
+
+fn run(args: &[String]) -> Result {
+    let original = Config::current();
+    let path = config_path(&original);
+    let (cmd, flags) = args
+        .split_first()
+        .map_or(("", &[][..]), |(name, rest)| (name.as_str(), rest));
+    match cmd {
+        "" | "help" | "-h" | "--help" => {
+            print!("{}", usage(&path));
+            return Ok(());
+        }
+        "version" | "--version" | "-V" => {
+            println!("herdr-statusboard {VERSION}");
+            return Ok(());
+        }
+        "init" => return init(&path, flags.first().map_or("minimal", String::as_str)),
+        "replace-bottom" => {
+            if let Some(arg) = flags.iter().find(|flag| *flag != "--no-focus") {
+                return Err(Exit::new(2, format!("알 수 없는 옵션: {arg}")));
+            }
+        }
+        "up" | "env" | "factory" | "quota" => {}
+        _ => {
+            return Err(Exit::new(
+                2,
+                format!(
+                    "알 수 없는 명령: {cmd}\n{}",
+                    usage(&path).trim_end_matches('\n')
+                ),
+            ))
+        }
+    }
+    let source_args = if cmd == "up" {
+        args
+    } else if cmd == "replace-bottom" {
+        &[]
+    } else {
+        flags
+    };
+    let mut cfg = if path.is_file() {
+        original.load(&path, source_args)?
+    } else if cmd == "quota" {
+        original
+    } else {
+        return Err(Exit::new(
+            1,
+            format!(
+                "설정 파일이 없습니다: {}\n먼저 'herdr-statusboard init'을 실행하세요.",
+                path.display()
+            ),
+        ));
+    };
+    if matches!(cmd, "env" | "quota" | "factory") {
+        cfg.apply_library_environment();
+    }
+    match cmd {
+        "quota" => quota::run(&cfg, flags),
+        "factory" => factory::run(&cfg, flags),
+        "env" => {
+            let pane = validate_pane(&cfg, "QUOTA_PANE", &["side", "inline"])?;
+            if pane == "side" {
+                cfg.set("QUOTA_PROVIDERS", "");
+            }
+            envboard::run(&cfg, flags)
+        }
+        "up" | "replace-bottom" => {
+            let bottom = validate_pane(&cfg, "BOTTOM_PANE", &["agents", "shell", "none"])?;
+            let pane = validate_pane(&cfg, "QUOTA_PANE", &["side", "inline"])?;
+            herdr::run(&cfg, &path, bottom, pane, cmd, !flags.is_empty())
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn main() {
+    let mut argv = std::env::args_os();
+    let program = argv.next();
+    if program.as_deref() == Some(std::ffi::OsStr::new(quota::AGY_PTY_ARG0)) {
+        std::process::exit(quota::exec_agy(argv.next().as_deref()));
+    }
+    let args = argv
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    let outcome = if program.as_deref() == Some(std::ffi::OsStr::new(QUOTA_SECTION_ARG0)) {
+        quota::run(&Config::current(), &args)
+    } else {
+        run(&args)
+    };
+    if let Err(err) = outcome {
+        if !err.message.is_empty() {
+            eprintln!("{}", err.message);
+        }
+        std::process::exit(err.code);
+    }
+}

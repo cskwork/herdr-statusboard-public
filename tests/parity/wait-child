@@ -1,0 +1,4 @@
+#!/bin/bash
+# The child handles TERM and the parent waits for it inside the timed command.
+trap 'printf "child terminated\n" >> "$TIMEOUT_LOG"; exit 0' TERM
+while :; do sleep 10; done

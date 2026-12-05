@@ -1,0 +1,3 @@
+malformed rate_limits record
+{"payload":{"rate_limits":{"limit_id":"codex","plan_type":"prolite","primary":{"used_percent":65.75,"window_minutes":300,"resets_at":4099671720},"secondary":{"used_percent":14.5,"window_minutes":10080,"resets_at":4099671840}}}}
+{"payload":{"rate_limits":{"limit_id":"model-only","primary":{"used_percent":100,"window_minutes":300}}}}

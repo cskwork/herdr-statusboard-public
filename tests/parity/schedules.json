@@ -1,0 +1,6 @@
+[
+  {"name": "normal", "loaded": true, "last": {"status": "ok"}},
+  {"name": "paused", "paused": true, "loaded": true},
+  {"id": "unloaded", "loaded": false},
+  {"name": "failed", "loaded": true, "last": {"status": "failed", "endedAt": "2026-01-02T03:04:00Z", "lastLine": "마지막 줄"}}
+]

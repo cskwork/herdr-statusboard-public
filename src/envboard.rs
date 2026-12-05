@@ -1,0 +1,772 @@
+use crate::common::{
+    color, find_bin, install_signals, limited, local_time, refresh, repaint, show, stop_signal,
+    Config, Exit, Result,
+};
+use chrono::{Local, NaiveDateTime};
+use reqwest::blocking::Client;
+use reqwest::redirect::Policy;
+use serde_json::Value;
+use std::io::{self, IsTerminal, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::thread;
+use std::time::Duration;
+
+const TERM_GRACE: Duration = Duration::from_secs(1);
+
+struct CommandCheck<'a> {
+    section: &'a str,
+    name: &'a str,
+    every: u64,
+    command: &'a str,
+    last_run: i64,
+    result: Option<CommandResult>,
+}
+
+struct CommandResult {
+    code: i32,
+    at: String,
+    line: Vec<u8>,
+}
+
+struct HttpCheck<'a> {
+    group: &'a str,
+    name: &'a str,
+    url: &'a str,
+    want: &'a str,
+}
+
+struct JenkinsJob<'a> {
+    context: &'a str,
+    name: &'a str,
+}
+
+struct Board<'a> {
+    cfg: Config,
+    title: &'a str,
+    interval: u64,
+    interval_raw: &'a str,
+    timeout: Duration,
+    timeout_raw: &'a str,
+    commands: Vec<CommandCheck<'a>>,
+    http: Vec<HttpCheck<'a>>,
+    http_title: &'a str,
+    client: Option<Client>,
+    jk: &'a str,
+    jenkins: Vec<JenkinsJob<'a>>,
+    jenkins_title: &'a str,
+    ports: &'a str,
+    quota_title: &'a str,
+    quota_providers: &'a str,
+    quota_interval: u64,
+    quota_timeout: u64,
+    quota_at: i64,
+    quota: Option<Vec<u8>>,
+    frame: Vec<u8>,
+    tty: bool,
+    utf8: bool,
+}
+
+impl Board<'_> {
+    fn draw(&mut self) -> Vec<u8> {
+        let now = local_time().timestamp();
+        let jk = !self.jenkins.is_empty() && find_bin(&self.cfg, self.jk, false).is_some();
+        let (http, jobs, listening, quota) = thread::scope(|scope| {
+            let cfg = &self.cfg;
+            let jk_bin = self.jk;
+            let timeout = self.timeout;
+            let timeout_raw = self.timeout_raw;
+            let tty = self.tty;
+            let utf8 = self.utf8;
+            let mut commands = Vec::new();
+            for check in &mut self.commands {
+                if elapsed(now, check.last_run, check.every) {
+                    check.last_run = now;
+                    let launch = check.command;
+                    commands.push((
+                        &mut check.result,
+                        scope.spawn(move || command_check(cfg, launch, timeout, timeout_raw, utf8)),
+                    ));
+                }
+            }
+            let http = self
+                .http
+                .iter()
+                .map(|check| {
+                    let client = self.client.clone();
+                    let url = check.url.to_owned();
+                    let want = check.want.to_owned();
+                    thread::spawn(move || http_check(client.as_ref(), &url, &want))
+                })
+                .collect::<Vec<_>>();
+            let jobs = if jk {
+                self.jenkins
+                    .iter()
+                    .map(|job| scope.spawn(move || jenkins_check(cfg, job, jk_bin, timeout)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let listening = (!self.ports.is_empty()).then(|| scope.spawn(|| listen_ports(cfg)));
+            let quota = if !self.quota_providers.is_empty()
+                && elapsed(now, self.quota_at, self.quota_interval)
+            {
+                self.quota_at = now;
+                let timeout = self.quota_timeout.saturating_add(10);
+                let title = self.quota_title;
+                Some(scope.spawn(move || quota_check(cfg, title, timeout, tty, utf8)))
+            } else {
+                None
+            };
+            while commands.iter().any(|(_, task)| !task.is_finished())
+                || (stop_signal() == 0 && http.iter().any(|task| !task.is_finished()))
+                || jobs.iter().any(|task| !task.is_finished())
+                || listening.as_ref().is_some_and(|task| !task.is_finished())
+                || quota.as_ref().is_some_and(|task| !task.is_finished())
+            {
+                repaint(&self.frame, self.tty);
+                thread::sleep(Duration::from_millis(10));
+            }
+            for (cache, task) in commands {
+                *cache = Some(task.join().expect("command check"));
+            }
+            let http = http
+                .into_iter()
+                .take_while(|_| stop_signal() == 0)
+                .map(|task| task.join().expect("HTTP check"))
+                .collect::<Vec<_>>();
+            let jobs = jobs
+                .into_iter()
+                .map(|task| task.join().expect("Jenkins check"))
+                .collect::<Vec<_>>();
+            let listening = listening.map(|task| task.join().expect("port check"));
+            let quota = quota.map(|task| task.join().expect("quota check"));
+            (http, jobs, listening, quota)
+        });
+        if let Some(quota) = quota {
+            self.quota = Some(quota);
+        }
+
+        let mut frame = Vec::new();
+        writeln!(
+            frame,
+            "{}  {}",
+            color(self.tty, "1", self.title),
+            color(
+                self.tty,
+                "2",
+                format!(
+                    "{} 갱신 · {}초마다",
+                    local_time().format("%Y-%m-%d %H:%M:%S"),
+                    self.interval_raw
+                )
+            )
+        )
+        .expect("write frame");
+        self.render_commands(&mut frame);
+        if let Some(listening) = listening {
+            self.render_ports(&mut frame, &listening);
+        }
+        self.render_http(&mut frame, &http);
+        self.render_jenkins(&mut frame, jk, &jobs);
+        if !self.quota_providers.is_empty() {
+            if let Some(quota) = &self.quota {
+                frame.extend_from_slice(quota);
+            } else {
+                self.section(&mut frame, self.quota_title);
+                writeln!(frame, "  {} 확인 중", self.dot()).expect("write frame");
+            }
+        }
+        self.frame.clone_from(&frame);
+        frame
+    }
+
+    fn section(&self, frame: &mut Vec<u8>, heading: &str) {
+        writeln!(frame, "\n{}", color(self.tty, "1", heading)).expect("write frame");
+    }
+
+    fn mark(&self, code: &str) -> String {
+        color(self.tty, code, "●")
+    }
+
+    fn dot(&self) -> String {
+        color(self.tty, "2", "·")
+    }
+
+    fn pad(&self, value: &str, width: usize) -> String {
+        let chars = value.chars().count();
+        let columns = if self.utf8 {
+            chars + (value.len() - chars) / 2
+        } else {
+            value.len()
+        };
+        format!("{value}{}", " ".repeat(width.saturating_sub(columns)))
+    }
+
+    fn render_commands(&self, frame: &mut Vec<u8>) {
+        let mut section = "";
+        for check in &self.commands {
+            if section != check.section {
+                section = check.section;
+                self.section(frame, section);
+            }
+            let (mark, line) = match &check.result {
+                Some(result) => (
+                    self.mark(if result.code == 0 { "32" } else { "31" }),
+                    result.line.as_slice(),
+                ),
+                None => (self.dot(), "확인 중".as_bytes()),
+            };
+            write!(frame, "  {mark} {} ", self.pad(check.name, 10)).expect("write frame");
+            frame.extend_from_slice(line);
+            if let Some(result) = check
+                .result
+                .as_ref()
+                .filter(|_| check.every > self.interval)
+            {
+                write!(
+                    frame,
+                    "  {}",
+                    color(self.tty, "2", format!("({} 확인)", result.at)),
+                )
+                .expect("write frame");
+            }
+            frame.push(b'\n');
+        }
+    }
+
+    fn render_ports(&self, frame: &mut Vec<u8>, listening: &[u8]) {
+        let mut ports = String::new();
+        for port in self
+            .ports
+            .split([' ', '\t', '\n'])
+            .filter(|port| !port.is_empty())
+        {
+            let is_open = listening.split(|&byte| byte == b'\n').any(|line| {
+                line.strip_suffix(port.as_bytes())
+                    .is_some_and(|prefix| prefix.ends_with(b":"))
+            });
+            ports.push(' ');
+            ports.push_str(&color(self.tty, if is_open { "32" } else { "2" }, port));
+        }
+        writeln!(
+            frame,
+            "\n  {} 포트 {ports}   {}",
+            self.dot(),
+            color(self.tty, "2", "(초록=열림)")
+        )
+        .expect("write frame");
+    }
+
+    fn render_http(&self, frame: &mut Vec<u8>, statuses: &[Option<String>]) {
+        if self.http.is_empty() {
+            return;
+        }
+        self.section(frame, self.http_title);
+        let mut group = "";
+        for (check, status) in self.http.iter().zip(statuses) {
+            if check.group != group {
+                if !group.is_empty() {
+                    frame.push(b'\n');
+                }
+                group = check.group;
+                write!(frame, "  {}", self.pad(group, 8)).expect("write frame");
+            }
+            if let Some(why) = status {
+                write!(
+                    frame,
+                    "  {} {} {}",
+                    self.mark("31"),
+                    check.name,
+                    color(self.tty, "31", why),
+                )
+                .expect("write frame");
+            } else {
+                write!(frame, "  {} {}", self.mark("32"), check.name).expect("write frame");
+            }
+        }
+        frame.push(b'\n');
+    }
+
+    fn render_jenkins(&self, frame: &mut Vec<u8>, installed: bool, jobs: &[Vec<u8>]) {
+        if self.jenkins.is_empty() {
+            return;
+        }
+        self.section(
+            frame,
+            &format!(
+                "{} {}",
+                self.jenkins_title,
+                color(self.tty, "2", "(Jenkins 최근 실행 1건)")
+            ),
+        );
+        if !installed {
+            writeln!(frame, "  {} jk 명령 없음 ({})", self.mark("31"), self.jk)
+                .expect("write frame");
+            return;
+        }
+        for (job, output) in self.jenkins.iter().zip(jobs) {
+            let name = self.pad(job.name, 20);
+            if let Some(row) = jenkins_row(output) {
+                let [number, status, mut result, start] =
+                    fields(row.split('\n').next().unwrap_or_default());
+                let mark = if status != "completed" {
+                    result = "진행 중";
+                    self.mark("33")
+                } else if result == "SUCCESS" {
+                    self.mark("32")
+                } else {
+                    self.mark("31")
+                };
+                writeln!(
+                    frame,
+                    "  {mark} {name} #{number}{} {result}{} {start}",
+                    " ".repeat(4usize.saturating_sub(number.len())),
+                    " ".repeat(7usize.saturating_sub(result.len())),
+                )
+                .expect("write frame");
+            } else {
+                write!(frame, "  {} {name} 조회 실패: ", self.mark("31")).expect("write frame");
+                frame.extend(output.iter().take(40).filter_map(|&byte| match byte {
+                    b'\n' => Some(b' '),
+                    0 => None,
+                    byte => Some(byte),
+                }));
+                frame.push(b'\n');
+            }
+        }
+    }
+}
+
+fn quota_check(cfg: &Config, title: &str, timeout: u64, tty: bool, utf8: bool) -> Vec<u8> {
+    let capture = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .and_then(|path| {
+            limited(
+                cfg.command(&path.to_string_lossy())
+                    .arg0(crate::QUOTA_SECTION_ARG0)
+                    .args([
+                        "--section",
+                        if tty {
+                            "--color=always"
+                        } else {
+                            "--color=never"
+                        },
+                    ]),
+                Some(Duration::from_secs(timeout)),
+                false,
+                TERM_GRACE,
+            )
+        });
+    let error = match capture {
+        Ok(output) if output.code == 0 => return output.stdout,
+        Ok(output) if output.code == 142 => format!("시간 초과 ({timeout}초)").into_bytes(),
+        Ok(output) => {
+            let line = last_nonblank(&output.stderr, utf8);
+            if line.is_empty() {
+                format!("종료 코드 {}", output.code).into_bytes()
+            } else {
+                line
+            }
+        }
+        Err(_) => "종료 코드 127".as_bytes().to_owned(),
+    };
+    let mut frame = Vec::new();
+    write!(
+        frame,
+        "\n{}\n  {} 조회 실패: ",
+        color(tty, "1", title),
+        color(tty, "31", "●")
+    )
+    .expect("write frame");
+    frame.extend(error);
+    frame.push(b'\n');
+    frame
+}
+
+fn positive(label: &str, raw: &str) -> Result<u64> {
+    if raw.as_bytes().iter().all(u8::is_ascii_digit) && raw.bytes().any(|b| b != b'0') {
+        return Ok(raw.parse().unwrap_or(u64::MAX));
+    }
+    Err(Exit::new(
+        2,
+        format!("설정 오류: {label} 값은 1 이상의 정수(초)여야 합니다: '{raw}'"),
+    ))
+}
+
+fn elapsed(now: i64, last: i64, every: u64) -> bool {
+    i128::from(now) - i128::from(last) >= i128::from(every)
+}
+
+fn fields<const N: usize>(line: &str) -> [&str; N] {
+    let mut split = line.splitn(N, '|');
+    let mut fields = std::array::from_fn(|_| split.next().unwrap_or_default());
+    // Bash's last read variable keeps extra separators, except for one final delimiter.
+    if let Some(value) = fields[N - 1]
+        .strip_suffix('|')
+        .filter(|value| !value.contains('|'))
+    {
+        fields[N - 1] = value;
+    }
+    fields
+}
+
+fn rows(raw: &str) -> impl Iterator<Item = &str> {
+    raw.split('\n').filter(|line| {
+        let header = line.split('|').next().unwrap_or_default().trim();
+        !header.is_empty() && !header.starts_with('#')
+    })
+}
+
+fn last_nonblank(bytes: &[u8], utf8: bool) -> Vec<u8> {
+    let line = bytes
+        .rsplit(|&byte| byte == b'\n')
+        .find(|line| {
+            if utf8 {
+                !String::from_utf8_lossy(line).trim().is_empty()
+            } else {
+                line.iter()
+                    .any(|byte| !matches!(byte, b' ' | b'\t'..=b'\r'))
+            }
+        })
+        .unwrap_or_default();
+    let end = if utf8 {
+        std::str::from_utf8(line).map_or_else(
+            |_| line.len().min(70),
+            |line| {
+                line.char_indices()
+                    .nth(70)
+                    .map_or(line.len(), |(index, _)| index)
+            },
+        )
+    } else {
+        line.len().min(70)
+    };
+    line[..end].to_vec()
+}
+
+fn command_check(
+    cfg: &Config,
+    launch: &str,
+    timeout: Duration,
+    timeout_raw: &str,
+    utf8: bool,
+) -> CommandResult {
+    let capture = limited(
+        cfg.command("/bin/bash").args(["-c", launch]),
+        Some(timeout),
+        true,
+        TERM_GRACE,
+    );
+    let at = local_time().format("%H:%M").to_string();
+    let (code, line) = capture.map_or_else(
+        |_| (127, Vec::new()),
+        |output| {
+            if output.code == 142 {
+                (142, format!("시간 초과 ({timeout_raw}초)").into_bytes())
+            } else {
+                let bytes: Vec<_> = output
+                    .stdout
+                    .into_iter()
+                    .filter(|&byte| byte != 0)
+                    .collect();
+                let line = last_nonblank(&bytes, utf8);
+                let start = line
+                    .iter()
+                    .position(|&byte| byte != b'\t')
+                    .unwrap_or(line.len());
+                let end = line
+                    .iter()
+                    .rposition(|&byte| byte != b'\t')
+                    .map_or(start, |index| index + 1);
+                (output.code, line[start..end].to_vec())
+            }
+        },
+    );
+    CommandResult { code, at, line }
+}
+
+fn client(cfg: &Config, timeout: Duration) -> Option<Client> {
+    let mut builder = Client::builder()
+        .redirect(Policy::none())
+        .no_proxy()
+        .timeout(timeout);
+    let all_proxy = cfg.default("all_proxy", cfg.get("ALL_PROXY"));
+    let no_proxy = cfg.default("no_proxy", cfg.get("NO_PROXY"));
+    for (scheme, url) in [
+        ("http", cfg.default("http_proxy", all_proxy)),
+        (
+            "https",
+            cfg.default("https_proxy", cfg.default("HTTPS_PROXY", all_proxy)),
+        ),
+    ] {
+        if url.is_empty() {
+            continue;
+        }
+        let proxy = if scheme == "http" {
+            reqwest::Proxy::http(url)
+        } else {
+            reqwest::Proxy::https(url)
+        };
+        if let Ok(proxy) = proxy {
+            builder = builder.proxy(proxy.no_proxy(reqwest::NoProxy::from_string(no_proxy)));
+        }
+    }
+    builder.build().ok()
+}
+
+fn http_check(client: Option<&Client>, url: &str, want: &str) -> Option<String> {
+    if url.is_empty() || url.starts_with('-') {
+        return Some("연결 실패".to_owned());
+    }
+    let url = if url.contains("://") {
+        url.to_owned()
+    } else {
+        format!("http://{url}")
+    };
+    let response = client.and_then(|client| client.get(url).header("Accept", "*/*").send().ok());
+    let Some(mut response) = response else {
+        return Some("연결 실패".to_owned());
+    };
+    let status = response.status().as_u16();
+    let matched = if status == 200 && !want.is_empty() {
+        body_matches(&mut response, want.as_bytes())
+    } else {
+        io::copy(&mut response, &mut io::sink()).map(|_| true)
+    };
+    let Ok(matched) = matched else {
+        return Some("연결 실패".to_owned());
+    };
+    if status != 200 {
+        return Some(status.to_string());
+    }
+    if matched {
+        None
+    } else {
+        Some("본문 불일치".to_owned())
+    }
+}
+
+fn body_matches(body: &mut impl Read, want: &[u8]) -> io::Result<bool> {
+    let mut buffer = vec![0; 8192 + want.len() - 1];
+    let mut carry = 0;
+    loop {
+        let size = body.read(&mut buffer[carry..])?;
+        if size == 0 {
+            return Ok(false);
+        }
+        let end = carry + size;
+        if buffer[..end].windows(want.len()).any(|part| part == want) {
+            io::copy(body, &mut io::sink())?;
+            return Ok(true);
+        }
+        carry = end.min(want.len() - 1);
+        buffer.copy_within(end - carry..end, 0);
+    }
+}
+
+fn jenkins_check(cfg: &Config, job: &JenkinsJob<'_>, jk: &str, timeout: Duration) -> Vec<u8> {
+    let Ok(mut command) = cfg.worker_command(jk) else {
+        return Vec::new();
+    };
+    limited(
+        command.args([
+            "-c",
+            job.context,
+            "run",
+            "ls",
+            job.name,
+            "--limit",
+            "1",
+            "--json",
+        ]),
+        Some(timeout),
+        true,
+        TERM_GRACE,
+    )
+    .map_or_else(|_| Vec::new(), |output| output.stdout)
+}
+
+fn json_text(value: &Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
+}
+
+fn jenkins_row(output: &[u8]) -> Option<String> {
+    let values = serde_json::Deserializer::from_slice(output)
+        .into_iter::<Value>()
+        .collect::<serde_json::Result<Vec<_>>>()
+        .ok()?;
+    let job = values
+        .iter()
+        .find_map(|value| {
+            value["items"]
+                .get(0)
+                .filter(|item| !item.is_null() && *item != false)
+        })?
+        .as_object()?;
+    let fallback = Value::String("-".to_owned());
+    let number = job.get("number").unwrap_or(&Value::Null);
+    let status = job.get("status").unwrap_or(&Value::Null);
+    let result = job
+        .get("result")
+        .filter(|value| !value.is_null() && *value != false)
+        .unwrap_or(&fallback);
+    let start = job
+        .get("startTime")
+        .filter(|value| !value.is_null() && *value != false)
+        .unwrap_or(&fallback);
+    let start = start
+        .as_str()
+        .and_then(|start| NaiveDateTime::parse_from_str(start, "%Y-%m-%dT%H:%M:%SZ").ok())
+        .map_or_else(
+            || json_text(start),
+            |time| {
+                time.and_utc()
+                    .with_timezone(&Local)
+                    .format("%m-%d %H:%M")
+                    .to_string()
+            },
+        );
+    Some(format!(
+        "{}|{}|{}|{start}",
+        json_text(number),
+        json_text(status),
+        json_text(result)
+    ))
+}
+
+fn listen_ports(cfg: &Config) -> Vec<u8> {
+    let Ok(mut command) = cfg.worker_command("lsof") else {
+        return Vec::new();
+    };
+    limited(
+        command.args(["-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"]),
+        None,
+        false,
+        Duration::ZERO,
+    )
+    .map_or_else(|_| Vec::new(), |output| output.stdout)
+}
+
+pub fn run(cfg: &Config, args: &[String]) -> Result {
+    let mut cfg = cfg.clone();
+    for (name, value) in [
+        ("TITLE", "상태판"),
+        ("INTERVAL", "60"),
+        ("CHECK_TIMEOUT", "15"),
+        ("HTTP_TITLE", "서비스 헬스"),
+        ("JENKINS_TITLE", "배포 현황"),
+        ("JK_BIN", "jk"),
+    ] {
+        if cfg.or(name, "\0").is_empty() {
+            cfg.set(name, value);
+        }
+    }
+    let locale = cfg.default("LC_ALL", cfg.default("LC_CTYPE", cfg.get("LANG")));
+    let locale_is_utf8 = |locale: &str| {
+        ["UTF-8", "utf8", "UTF8"]
+            .iter()
+            .any(|text| locale.contains(text))
+    };
+    if !locale_is_utf8(locale) {
+        cfg.set("LC_CTYPE", "UTF-8");
+    }
+    let utf8 = locale_is_utf8(cfg.default("LC_ALL", cfg.default("LC_CTYPE", cfg.get("LANG"))));
+    let cfg = &cfg;
+
+    let interval_raw = cfg.default("INTERVAL", "60");
+    let timeout_raw = cfg.default("CHECK_TIMEOUT", "15");
+    let quota_interval_raw = cfg.default("QUOTA_INTERVAL", "1800");
+    let quota_timeout_raw = cfg.default("QUOTA_TIMEOUT", "20");
+    let interval = positive("INTERVAL", interval_raw)?;
+    let timeout = Duration::from_secs(positive("CHECK_TIMEOUT", timeout_raw)?);
+    let quota_interval = positive("QUOTA_INTERVAL", quota_interval_raw)?;
+    let quota_timeout = positive("QUOTA_TIMEOUT", quota_timeout_raw)?;
+    let quota_providers = cfg.get("QUOTA_PROVIDERS").trim();
+    let quota_title = cfg.default("QUOTA_TITLE", "구독 한도");
+    let mut quota_cfg = cfg.clone();
+    for (name, value) in [
+        ("QUOTA_TITLE", quota_title),
+        ("QUOTA_PROVIDERS", quota_providers),
+        ("QUOTA_INTERVAL", quota_interval_raw),
+        ("QUOTA_TIMEOUT", quota_timeout_raw),
+    ] {
+        quota_cfg.set(name, value);
+    }
+
+    let mut commands = Vec::new();
+    for line in rows(cfg.get("COMMAND_CHECKS")) {
+        let [section, name, every, command] = fields(line);
+        let section = section.trim();
+        let every = every.trim();
+        let every = if every.is_empty() {
+            interval_raw
+        } else {
+            every
+        };
+        commands.push(CommandCheck {
+            section,
+            name: name.trim(),
+            every: positive(&format!("COMMAND_CHECKS '{section}|{name}'의 주기"), every)?,
+            command,
+            last_run: 0,
+            result: None,
+        });
+    }
+    let http: Vec<_> = rows(cfg.get("HTTP_CHECKS"))
+        .map(|line| {
+            let [group, name, url, want] = fields(line).map(str::trim);
+            HttpCheck {
+                group,
+                name,
+                url,
+                want,
+            }
+        })
+        .collect();
+    let jenkins = rows(cfg.get("JENKINS_JOBS"))
+        .map(|line| {
+            let [context, name] = fields(line).map(str::trim);
+            JenkinsJob { context, name }
+        })
+        .collect();
+    let mut board = Board {
+        cfg: quota_cfg,
+        title: cfg.default("TITLE", "상태판"),
+        interval,
+        interval_raw,
+        timeout,
+        timeout_raw,
+        commands,
+        client: (!http.is_empty()).then(|| client(cfg, timeout)).flatten(),
+        http,
+        http_title: cfg.default("HTTP_TITLE", "서비스 헬스"),
+        jk: cfg.default("JK_BIN", "jk"),
+        jenkins,
+        jenkins_title: cfg.default("JENKINS_TITLE", "배포 현황"),
+        ports: cfg.get("PORTS"),
+        quota_title,
+        quota_providers,
+        quota_interval,
+        quota_timeout,
+        quota_at: 0,
+        quota: None,
+        frame: Vec::new(),
+        tty: io::stdout().is_terminal(),
+        utf8,
+    };
+    if args.first().is_some_and(|arg| arg == "--once") {
+        install_signals(false);
+        let frame = board.draw();
+        let signal = stop_signal();
+        if signal == 0 {
+            show(&frame, board.tty);
+            Ok(())
+        } else {
+            Err(Exit::new(128 + signal, ""))
+        }
+    } else {
+        refresh(interval, board.tty, || board.draw())
+    }
+}

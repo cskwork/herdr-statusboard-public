@@ -1,0 +1,22 @@
+#!/bin/bash
+set -eu
+case "${FAKE_AGY_MODE:-usage}" in
+  trust) printf 'Do you trust this folder?\n'; exit ;;
+  login) printf 'Not signed in\n'; exit ;;
+  startup) exit ;;
+  sigpipe) kill -PIPE "$$" ;;
+esac
+printf 'Ready ? for shortcuts\n'
+IFS= read -r command
+[ "$command" = /usage ]
+if [ "${FAKE_AGY_MODE:-usage}" = error ]; then
+  printf 'Failed to load quota\n'
+else
+  printf '\033[1mModels & Quota\033[0m\nAccount: example@example.invalid\n'
+  printf '  GEMINI MODELS\n  Models within this group:\n'
+  printf 'Weekly Limit Remaining 76.5%%\nFive Hour Limit Remaining 24%%\n'
+  printf '  CLAUDE AND GPT MODELS\n  Models within this group:\n'
+  printf 'Weekly Limit Remaining Disabled:\nFive Hour Limit Remaining 0%%\n'
+  printf 'Within each group\n (Google AI Pro)\n'
+fi
+IFS= read -r _

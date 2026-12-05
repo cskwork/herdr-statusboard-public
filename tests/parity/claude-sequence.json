@@ -1,0 +1,13 @@
+{
+  "sequence": [3, 2, 1, 1, 999],
+  "activeAccountNumber": 1,
+  "aliases": {"2": "이름😀őéᄀ 한도가이름긴가나다라마바사"},
+  "accounts": {
+    "1": {"email": "same@example.invalid", "organizationUuid": "one"},
+    "2": {"email": "same@second.invalid", "organizationUuid": "two"},
+    "3": {"email": "inactive@example.invalid"},
+    "4": {"email": "stale@example.invalid"},
+    "5": {"email": "expired@example.invalid"},
+    "6": {"email": "same@third.invalid"}
+  }
+}

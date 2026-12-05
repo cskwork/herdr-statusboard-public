@@ -3,3 +3,4 @@ __pycache__/
 gpui-kit.d.ts
 herdr.d.ts
 jsconfig.json
+/target/
