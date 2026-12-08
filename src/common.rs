@@ -395,6 +395,18 @@ pub fn truncate(s: &str, max: usize) -> &str {
     s
 }
 
+/// Keeps the end of `s` that fits in `max` columns.
+pub fn truncate_start(s: &str, max: usize) -> &str {
+    let mut width = 0;
+    for (i, c) in s.char_indices().rev() {
+        width += if wide(c) { 2 } else { 1 };
+        if width > max {
+            return &s[i + c.len_utf8()..];
+        }
+    }
+    s
+}
+
 pub fn pad(s: &str, count: usize) -> String {
     let s = truncate(s, count);
     format!("{s}{}", " ".repeat(count - width(s)))

@@ -4,6 +4,7 @@ mod envboard;
 mod factory;
 mod herdr;
 mod quota;
+mod services;
 
 use common::{Config, Exit, Result};
 use std::fs::{self, OpenOptions};

@@ -1,7 +1,8 @@
 use crate::common::{
-    color, find_bin, install_signals, limited, local_time, refresh, repaint, show, stop_signal,
-    Config, Exit, Result,
+    color, find_bin, install_signals, limited, local_time, pad, refresh, repaint, show,
+    stop_signal, truncate, width, Config, Exit, Result,
 };
+use crate::services::{self, Service};
 use chrono::{Local, NaiveDateTime};
 use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
@@ -55,6 +56,8 @@ struct Board<'a> {
     jenkins: Vec<JenkinsJob<'a>>,
     jenkins_title: &'a str,
     ports: &'a str,
+    services: Option<services::Local>,
+    services_title: &'a str,
     quota_title: &'a str,
     quota_providers: &'a str,
     quota_interval: u64,
@@ -70,7 +73,7 @@ impl Board<'_> {
     fn draw(&mut self) -> Vec<u8> {
         let now = local_time().timestamp();
         let jk = !self.jenkins.is_empty() && find_bin(&self.cfg, self.jk, false).is_some();
-        let (http, jobs, listening, quota) = thread::scope(|scope| {
+        let (http, jobs, listening, local, quota) = thread::scope(|scope| {
             let cfg = &self.cfg;
             let jk_bin = self.jk;
             let timeout = self.timeout;
@@ -106,7 +109,19 @@ impl Board<'_> {
             } else {
                 Vec::new()
             };
-            let listening = (!self.ports.is_empty()).then(|| scope.spawn(|| listen_ports(cfg)));
+            // PORTS and LOCAL_SERVICES read the same lsof listing. Like the HTTP checks, this task
+            // is left behind on a stop signal, so it owns its inputs and hands the probe cache back.
+            let mut local = self.services.take();
+            let sockets = (!self.ports.is_empty() || local.is_some()).then(|| {
+                let cfg = cfg.clone();
+                thread::spawn(move || {
+                    let listing = listen_ports(&cfg);
+                    let found = local
+                        .as_mut()
+                        .map(|local| services::discover(&cfg, listing.as_deref(), local));
+                    (listing, found, local)
+                })
+            });
             let quota = if !self.quota_providers.is_empty()
                 && elapsed(now, self.quota_at, self.quota_interval)
             {
@@ -120,7 +135,7 @@ impl Board<'_> {
             while commands.iter().any(|(_, task)| !task.is_finished())
                 || (stop_signal() == 0 && http.iter().any(|task| !task.is_finished()))
                 || jobs.iter().any(|task| !task.is_finished())
-                || listening.as_ref().is_some_and(|task| !task.is_finished())
+                || (stop_signal() == 0 && sockets.as_ref().is_some_and(|task| !task.is_finished()))
                 || quota.as_ref().is_some_and(|task| !task.is_finished())
             {
                 repaint(&self.frame, self.tty);
@@ -138,9 +153,16 @@ impl Board<'_> {
                 .into_iter()
                 .map(|task| task.join().expect("Jenkins check"))
                 .collect::<Vec<_>>();
-            let listening = listening.map(|task| task.join().expect("port check"));
+            let (listening, local) = match sockets.filter(|_| stop_signal() == 0) {
+                Some(task) => {
+                    let (listening, found, local) = task.join().expect("port check");
+                    self.services = local;
+                    (listening, found)
+                }
+                None => (None, None),
+            };
             let quota = quota.map(|task| task.join().expect("quota check"));
-            (http, jobs, listening, quota)
+            (http, jobs, listening, local, quota)
         });
         if let Some(quota) = quota {
             self.quota = Some(quota);
@@ -163,8 +185,11 @@ impl Board<'_> {
         )
         .expect("write frame");
         self.render_commands(&mut frame);
-        if let Some(listening) = listening {
-            self.render_ports(&mut frame, &listening);
+        if !self.ports.is_empty() {
+            self.render_ports(&mut frame, listening.as_deref().unwrap_or_default());
+        }
+        if let Some(local) = local {
+            self.render_services(&mut frame, &local);
         }
         self.render_http(&mut frame, &http);
         self.render_jenkins(&mut frame, jk, &jobs);
@@ -255,6 +280,88 @@ impl Board<'_> {
             color(self.tty, "2", "(초록=열림)")
         )
         .expect("write frame");
+    }
+
+    fn render_services(
+        &self,
+        frame: &mut Vec<u8>,
+        found: &std::result::Result<Vec<Service>, &str>,
+    ) {
+        let count = found.as_ref().map_or(String::new(), |found| {
+            let ports: usize = found.iter().map(|service| service.endpoints.len()).sum();
+            format!(" (포트 {ports}개)")
+        });
+        self.section(
+            frame,
+            &format!("{}{}", self.services_title, color(self.tty, "2", count)),
+        );
+        let found = match found {
+            Ok(found) => found,
+            Err(why) => {
+                writeln!(frame, "  {} {why}", self.mark("31")).expect("write frame");
+                return;
+            }
+        };
+        if found.is_empty() {
+            writeln!(frame, "  {} 켜진 서비스 없음", self.dot()).expect("write frame");
+            return;
+        }
+        // One row per port: address, service name, then executable and folder in the room left.
+        // A fixed width: a resize shows the stored frame again, so rows sized to the old width
+        // would wrap until the next refresh.
+        const COLUMNS: usize = 64;
+        let detail = |service: &Service, room: usize| {
+            // The folder tells apart two services with the same executable, so it wins when
+            // both do not fit.
+            let both = width(&service.name) + 3 + 8;
+            if service.place.is_empty() {
+                if width(&service.name) <= room {
+                    service.name.clone()
+                } else {
+                    String::new()
+                }
+            } else if both <= room {
+                let left = room - width(&service.name) - 3;
+                format!(
+                    "{} · {}",
+                    service.name,
+                    services::path_tail(&service.place, left)
+                )
+            } else {
+                services::path_tail(&service.place, room)
+            }
+        };
+        for service in found {
+            for endpoint in &service.endpoints {
+                // Pad only: a cut address would point at the wrong port.
+                let address = endpoint
+                    .url
+                    .clone()
+                    .unwrap_or_else(|| format!(":{}", endpoint.port));
+                let address = format!("{address:<22}");
+                // mark, address, label (24) and the spaces between them.
+                let room = COLUMNS.saturating_sub(2 + 2 + width(&address) + 1 + 24 + 1);
+                let detail = detail(service, room);
+                let address = color(
+                    self.tty,
+                    if endpoint.url.is_some() { "36" } else { "2" },
+                    address,
+                );
+                let label = endpoint.title.as_deref().unwrap_or(&service.label);
+                let label = if width(label) > 24 {
+                    pad(&format!("{}…", truncate(label, 23)), 24)
+                } else {
+                    pad(label, 24)
+                };
+                writeln!(
+                    frame,
+                    "  {} {address} {label} {}",
+                    self.mark(if endpoint.url.is_some() { "32" } else { "2" }),
+                    color(self.tty, "2", &detail),
+                )
+                .expect("write frame");
+            }
+        }
     }
 
     fn render_http(&self, frame: &mut Vec<u8>, statuses: &[Option<String>]) {
@@ -636,17 +743,18 @@ fn jenkins_row(output: &[u8]) -> Option<String> {
     ))
 }
 
-fn listen_ports(cfg: &Config) -> Vec<u8> {
-    let Ok(mut command) = cfg.worker_command("lsof") else {
-        return Vec::new();
-    };
+/// TCP listeners as `lsof -F pn` output, or None when lsof cannot run.
+fn listen_ports(cfg: &Config) -> Option<Vec<u8>> {
+    let mut command = cfg.worker_command("lsof").ok()?;
     limited(
-        command.args(["-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"]),
-        None,
+        command.args(["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"]),
+        Some(services::LIST_TIMEOUT),
         false,
         Duration::ZERO,
     )
-    .map_or_else(|_| Vec::new(), |output| output.stdout)
+    .ok()
+    .filter(|output| !output.timed_out)
+    .map(|output| output.stdout)
 }
 
 pub fn run(cfg: &Config, args: &[String]) -> Result {
@@ -725,6 +833,16 @@ pub fn run(cfg: &Config, args: &[String]) -> Result {
             }
         })
         .collect();
+    let local_services = match cfg.get("LOCAL_SERVICES").trim() {
+        "" => false,
+        "auto" => true,
+        other => {
+            return Err(Exit::new(
+                2,
+                format!("설정 오류: LOCAL_SERVICES 값은 auto 또는 빈 값이어야 합니다: '{other}'"),
+            ))
+        }
+    };
     let jenkins = rows(cfg.get("JENKINS_JOBS"))
         .map(|line| {
             let [context, name] = fields(line).map(str::trim);
@@ -746,6 +864,14 @@ pub fn run(cfg: &Config, args: &[String]) -> Result {
         jenkins,
         jenkins_title: cfg.default("JENKINS_TITLE", "배포 현황"),
         ports: cfg.get("PORTS"),
+        services: local_services.then(|| {
+            services::Local::new(
+                cfg,
+                // Set but empty turns the default list off.
+                cfg.or("LOCAL_SERVICES_IGNORE", services::DEFAULT_IGNORE),
+            )
+        }),
+        services_title: cfg.default("LOCAL_SERVICES_TITLE", "로컬 서비스"),
         quota_title,
         quota_providers,
         quota_interval,

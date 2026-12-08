@@ -1,6 +1,7 @@
 """Compare the legacy CLI and the Rust CLI in an isolated fixture home."""
 
 import difflib
+import functools
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import product
 import json
@@ -26,6 +27,8 @@ BASELINE = Path(os.environ.get("PARITY_BASELINE", "/tmp/hsb-rust/baseline")).res
 OLD = BASELINE / "bin/herdr-statusboard"
 NEW = Path(os.environ.get("PARITY_BINARY", ROOT / "target/release/herdr-statusboard")).resolve()
 NORMAL = {"foreground": {"name": "zsh", "argv": ["-zsh", "-l"]}}
+OLD_VERSION = b"0.6.0"
+NEW_VERSION = re.search(r'(?m)^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text()).group(1).encode()
 
 
 def dump(path, value):
@@ -42,8 +45,14 @@ def normalize(data, version=False):
     data = re.sub(r"\d{4}-\d{2}-\d{2} \d\d:\d\d:\d\d(?= 갱신)".encode(), b"<clock>", data)
     data = re.sub(r"\d\d:\d\d(?= 확인)".encode(), b"<clock>", data)
     data = re.sub(rb'("checkedAt": ")[^"\n]+(")', rb"\1<clock>\2", data)
+    # The legacy CLI prints python3 argparse and jq errors whose wording depends on the installed
+    # version. Fold the older spellings into the newer ones.
+    data = re.sub(rb"\(choose from '([^)]*)'\)",
+                  lambda m: b"(choose from " + m.group(1).replace(b"', '", b", ") + b")", data)
+    data = re.sub(rb'with string \("([^"\n]*)"\)', rb'with string "\1"', data)
     if version:
-        data = re.sub(rb"(?m)^herdr-statusboard (?:0\.6\.0|0\.8\.0)$", b"herdr-statusboard <version>", data)
+        versions = b"|".join(re.escape(v) for v in [OLD_VERSION, NEW_VERSION])
+        data = re.sub(rb"(?m)^herdr-statusboard (?:" + versions + rb")$", b"herdr-statusboard <version>", data)
     return data
 
 
@@ -201,7 +210,7 @@ class Suite:
                     result = run_captured(binary, args, env, work)
                 code, stdout, stderr = result
                 if version:
-                    expected = b"0.6.0" if binary == OLD else b"0.8.0"
+                    expected = OLD_VERSION if binary == OLD else NEW_VERSION
                     assert b"herdr-statusboard " + expected in stdout + stderr
                 if expect:
                     assert code == expect[0], (code, stdout, stderr)
@@ -211,7 +220,7 @@ class Suite:
                     argv = Path(env["FAKE_LOG"])
                     extras.append(argv.read_bytes() if argv.exists() else b"")
                 if inspect:
-                    extras.extend(inspect(sandbox, env, stdout))
+                    extras.extend(inspect(sandbox, env, stdout, binary))
                 results.append((code, normalize(stdout, version), normalize(stderr, version), *extras))
             except (AssertionError, subprocess.TimeoutExpired) as exc:
                 self.failed.append(name)
@@ -235,13 +244,17 @@ class Suite:
 def cli_cases(s):
     for flag in [[], ["help"], ["-h"], ["--help"], ["version"], ["-V"], ["--version"], ["oops"]]:
         s.compare("cli " + str(flag), flag, config=None, version=True)
+    def copied(name, sandbox, _env, _out, binary):
+        # Each side must copy its own bundled example; the examples may differ between releases.
+        value = (sandbox / "home/.config/herdr-statusboard/config").read_bytes()
+        source = BASELINE if binary == OLD else ROOT
+        example = source / f"examples/{name}.conf"
+        assert example.is_file() and value == example.read_bytes(), name
+        return [f"copied examples/{name}.conf".encode()]
     for path in sorted((BASELINE / "examples").glob("*.conf")):
-        def copied(sandbox, _env, _out):
-            value = (sandbox / "home/.config/herdr-statusboard/config").read_bytes()
-            assert value == path.read_bytes()
-            return [value]
-        s.compare(f"init {path.stem}", ["init", path.stem], config=None, inspect=copied)
-    s.compare("init default", ["init"], config=None, inspect=lambda p, *_: [(p / "home/.config/herdr-statusboard/config").read_bytes()])
+        s.compare(f"init {path.stem}", ["init", path.stem], config=None,
+                  inspect=functools.partial(copied, path.stem))
+    s.compare("init default", ["init"], config=None, inspect=functools.partial(copied, "minimal"))
     s.compare("init existing", ["init"], config="TITLE=keep\n", expect=(1, "이미 있습니다".encode()))
     s.compare("init unknown", ["init", "unknown"], version=True)
     for cmd in ["env", "factory", "up", "replace-bottom"]:
@@ -357,7 +370,7 @@ def quota_cases(s):
                 env["DYLD_INSERT_LIBRARIES"] = str(dylib)
                 env["PARITY_FORK_MARKER"] = str(p / "interposer-loaded")
 
-        def check_loaded(_p, env, _out):
+        def check_loaded(_p, env, _out, _binary):
             if "PARITY_FORK_MARKER" in env:
                 assert Path(env["PARITY_FORK_MARKER"]).is_file(), "fork interposer failed to load"
             return []
@@ -372,7 +385,7 @@ def quota_cases(s):
 def env_cases(s):
     config = (FIXTURES / "env.conf").read_text()
 
-    def child_terminated(p, _env, _out):
+    def child_terminated(p, _env, _out, _binary):
         log = (p / "timeout").read_bytes()
         assert log == b"child terminated\n", log
         return [log]
@@ -392,7 +405,7 @@ def env_cases(s):
     s.compare("env sourced timezone", ["env", "--once"], "TZ=Asia/Seoul\nJENKINS_JOBS='fixture|passed'\n",
               expect=(0, b"01-02 21:34"))
 
-    def intervals(p, _env, _out):
+    def intervals(p, _env, _out, _binary):
         log = (p / "intervals").read_bytes()
         assert log == b"slow\n", log
         return [log]
@@ -441,18 +454,18 @@ def app_setup(existing=None, hc=NORMAL, conflict=False):
     return setup
 
 
-def assert_mod(p, _env, _out):
+def assert_mod(p, _env, _out, _binary):
     mod = p / "home/.config/herdr-app/mods/statusboard-agents"
     assert (mod / ".herdr-statusboard-managed").is_file()
     return [(mod / "mod.json").read_bytes(), (mod / "main.js").read_bytes()]
 
 
-def assert_replace(p, env, out):
+def assert_replace(p, env, out, binary):
     actions = [json.loads(line)[1:] for line in Path(env["FAKE_LOG"]).read_text().splitlines()]
     assert actions[:4] == [["ls"], ["get", "bottom-terminal", "--json"],
                            ["do", "pane.split", "--direction", "down", "--pane", "bottom-pane", "--mod", "statusboard-agents"],
                            ["do", "pane.close", "--pane", "bottom-pane"]], actions
-    return assert_mod(p, env, out)
+    return assert_mod(p, env, out, binary)
 
 
 def herdr_cases(s):
