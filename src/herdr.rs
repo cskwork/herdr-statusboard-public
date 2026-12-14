@@ -1,10 +1,14 @@
-use crate::common::{executable, exit_code, find_bin, in_cwd, items, Config, Exit, Result};
+use crate::common::{
+    executable, exit_code, find_bin, in_cwd, items, limited, Config, Exit, Result,
+};
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 fn raw(value: &Value) -> String {
     value
@@ -120,6 +124,14 @@ fn sync_mod(cfg: &Config) -> Result {
     Ok(())
 }
 
+enum Occupant {
+    Board(String),
+    Idle,
+    /// The core has not reported the foreground program yet (a terminal still starting).
+    Unknown(String),
+    Busy(String),
+}
+
 struct App<'a> {
     cfg: &'a Config,
     config_path: &'a Path,
@@ -173,6 +185,33 @@ impl App<'_> {
             Ok(json!({"spaces": []}))
         } else {
             parse(&output)
+        }
+    }
+
+    /// `ls` for polling a starting app: bounded in time, and its errors are not printed on
+    /// every attempt.
+    fn list_quietly(&self) -> Result<Value> {
+        let mut ls = self.cfg.command(&self.executable);
+        ls.arg("ls");
+        let out = limited(
+            &mut ls,
+            Some(Duration::from_secs(10)),
+            false,
+            Duration::from_millis(200),
+        )
+        .map_err(|err| Exit::new(1, format!("{}: {err}", self.executable)))?;
+        if out.timed_out || out.code != 0 {
+            let reason = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            return Err(Exit::new(
+                1,
+                format!("Herdr 앱이 응답하지 않습니다: {reason}"),
+            ));
+        }
+        let output = String::from_utf8_lossy(&out.stdout);
+        if output.trim().is_empty() {
+            Ok(json!({"spaces": []}))
+        } else {
+            parse(output.trim_end_matches('\n'))
         }
     }
 
@@ -232,23 +271,36 @@ impl App<'_> {
             &entry,
         ])?;
         let terminal = alternative(&parse(&output)?["terminal"]);
-        let doc = self.list()?;
-        let mut pane = None;
-        for space in spaces(&doc)? {
-            for tab in elements(field(space, "tabs")?)? {
-                for item in elements(field(tab, "terminals")?)? {
-                    if field(item, "terminal")? == terminal.as_str() {
-                        pane = pane.or(Some(raw(field(item, "pane")?)));
-                    }
-                }
-            }
-        }
-        let pane = pane.filter(|pane| !pane.is_empty()).ok_or_else(|| {
+        let pane = self.pane_of(&terminal)?.ok_or_else(|| {
             Exit::new(
                 1,
                 format!("공간은 만들었지만 pane을 찾지 못했습니다: {output}"),
             )
         })?;
+        let env = self.arrange(&pane)?;
+        self.size(&pane, env.as_deref(), 0)?;
+        println!("만들었습니다: {}", self.name);
+        Ok(())
+    }
+
+    fn pane_of(&self, terminal: &str) -> Result<Option<String>> {
+        let doc = self.list()?;
+        let mut pane = None;
+        for space in spaces(&doc)? {
+            for tab in elements(field(space, "tabs")?)? {
+                for item in elements(field(tab, "terminals")?)? {
+                    if field(item, "terminal")? == terminal {
+                        pane = pane.or(Some(raw(field(item, "pane")?)));
+                    }
+                }
+            }
+        }
+        Ok(pane.filter(|pane| !pane.is_empty()))
+    }
+
+    /// Adds the bottom pane and the side boards next to the main board pane, then sizes them.
+    /// Returns the env board pane when it sits beside the factory board.
+    fn arrange(&self, pane: &str) -> Result<Option<String>> {
         match self.bottom {
             "agents" => {
                 self.action(&[
@@ -257,55 +309,504 @@ impl App<'_> {
                     "--direction",
                     "down",
                     "--pane",
-                    &pane,
+                    pane,
                     "--mod",
                     "statusboard-agents",
                 ])?;
             }
             "shell" => {
-                self.action(&["do", "pane.split", "--direction", "down", "--pane", &pane])?;
+                self.action(&["do", "pane.split", "--direction", "down", "--pane", pane])?;
             }
             _ => {}
         }
+        let mut env = None;
         for (enabled, command) in [(self.quota_side, "quota"), (self.factory, "env")] {
             if enabled {
-                self.action(&[
+                let output = self.action(&[
                     "do",
                     "pane.split",
                     "--direction",
                     "right",
                     "--pane",
-                    &pane,
+                    pane,
                     "--argv",
                     &self.argv(command)?,
                 ])?;
+                if command == "env" {
+                    // Only ENV_PX needs this id; an odd reply just skips that resize.
+                    env = serde_json::from_str::<Value>(&output)
+                        .ok()
+                        .map(|split| alternative(&split["pane"]))
+                        .filter(|pane| !pane.is_empty());
+                }
             }
         }
+        Ok(env)
+    }
+
+    /// Sizes the main board pane. Herdr resizes only panes on screen; `retries` covers a tab
+    /// that was just shown and is not drawn yet.
+    fn size(&self, pane: &str, env: Option<&str>, retries: u32) -> Result {
         if self.bottom != "none" {
-            self.call(&[
-                "do",
-                "pane.resize",
-                "--direction",
-                "down",
-                "--pane",
-                &pane,
-                "--px",
-                self.cfg.default("TOP_PX", "300"),
-            ])?;
+            let px = self.cfg.default("TOP_PX", "300");
+            self.resize(pane, "down", px, retries)?;
         }
         if self.quota_side || self.factory {
-            self.call(&[
-                "do",
-                "pane.resize",
-                "--direction",
-                "right",
-                "--pane",
-                &pane,
-                "--px",
-                self.cfg.default("MAIN_PX", "120"),
-            ])?;
+            let px = self.cfg.default("MAIN_PX", "120");
+            self.resize(pane, "right", px, retries)?;
         }
-        println!("만들었습니다: {}", self.name);
+        // The env board splits off the main pane after the quota board, so it starts narrow.
+        let env_px = self.cfg.default("ENV_PX", "0");
+        // Without the quota board on its right, env is the last pane and cannot grow right.
+        if let Some(env) = env.filter(|_| env_px != "0" && self.quota_side) {
+            // Optional widening: the layout works without it.
+            if self.resize(env, "right", env_px, retries).is_err() {
+                println!("참고: ENV_PX만큼 환경 칸을 넓히지 못했습니다.");
+            }
+        }
+        Ok(())
+    }
+
+    /// A refused resize changes nothing, so trying it again is safe.
+    fn resize(&self, pane: &str, direction: &str, px: &str, retries: u32) -> Result {
+        let args = [
+            "do",
+            "pane.resize",
+            "--direction",
+            direction,
+            "--pane",
+            pane,
+            "--px",
+            px,
+        ];
+        for attempt in 0.. {
+            match self.call(&args) {
+                Ok(_) => return Ok(()),
+                Err(err) if attempt >= retries => return Err(err),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            }
+        }
+        unreachable!()
+    }
+
+    fn roles(&self) -> Vec<&'static str> {
+        let mut roles = if self.factory {
+            vec!["factory", "env"]
+        } else {
+            vec!["env"]
+        };
+        if self.quota_side {
+            roles.push("quota");
+        }
+        roles
+    }
+
+    /// What a board tab terminal runs: a board role, nothing (an idle shell), or something else.
+    fn occupant(&self, hc: &Path, terminal: &str) -> Occupant {
+        let mut get = self.cfg.command(&hc.to_string_lossy());
+        get.args(["get", terminal, "--json"]);
+        let info = limited(
+            &mut get,
+            Some(Duration::from_secs(5)),
+            false,
+            Duration::from_millis(200),
+        )
+        .ok()
+        .filter(|out| !out.timed_out)
+        .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok());
+        // The core may still be starting after a reboot; asking again later is safe.
+        let Some(info) = info else {
+            return Occupant::Unknown(format!("{terminal} 상태를 읽지 못함"));
+        };
+        // A terminal whose program has ended runs nothing. Its agent status may linger, so
+        // decide by what runs, not by the status.
+        let state = info["state"].as_str();
+        if state == Some("finished")
+            || !info["finished_ms"].is_null()
+            || !info["exit_code"].is_null()
+        {
+            return Occupant::Idle;
+        }
+        if state.is_some_and(|state| state != "live") {
+            return Occupant::Unknown(format!("{terminal} 상태 {}", raw(&info["state"])));
+        }
+        let fg = &info["foreground"];
+        if !fg.is_object() {
+            return Occupant::Unknown(format!("{terminal} 실행 프로그램을 아직 모름"));
+        }
+        let argv: Vec<&str> = items(&fg["argv"])
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let program = argv.first().map_or("", |arg| {
+            Path::new(arg)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(arg)
+        });
+        if program == "herdr-statusboard" {
+            if let Some(role) = argv
+                .get(1)
+                .filter(|role| ["factory", "env", "quota"].contains(role))
+            {
+                return Occupant::Board((*role).to_owned());
+            }
+        }
+        let mut name = alternative(&fg["name"]);
+        if name.is_empty() {
+            if argv.is_empty() {
+                return Occupant::Unknown(format!("{terminal} 실행 프로그램을 아직 모름"));
+            }
+            name = program.to_owned();
+        }
+        if !is_shell(&name) || !argv.iter().skip(1).all(|arg| arg.starts_with('-')) {
+            return Occupant::Busy(format!("{terminal} '{name}' 실행 중"));
+        }
+        // A background job (`cmd &`) or a stopped one (Ctrl-Z) is a child of the shell.
+        let pid = raw(if fg["pid"].is_null() {
+            &info["pid"]
+        } else {
+            &fg["pid"]
+        });
+        let mut pgrep = self.cfg.command("pgrep");
+        pgrep.args(["-P", &pid]);
+        match limited(
+            &mut pgrep,
+            Some(Duration::from_secs(5)),
+            false,
+            Duration::from_millis(200),
+        ) {
+            Ok(out) if !out.timed_out && out.code == 1 && pid.parse::<u32>().is_ok() => {
+                Occupant::Idle
+            }
+            Ok(out) if !out.timed_out && out.code == 0 => {
+                Occupant::Busy(format!("{terminal} 셸에 작업이 남아 있음"))
+            }
+            _ => Occupant::Unknown(format!("{terminal} 셸의 작업을 확인하지 못함")),
+        }
+    }
+
+    /// The board roles that are off in the tab: `None` when every board runs. When some
+    /// are off, fails if another program runs in the tab, since a rebuild would end it.
+    /// Terminals revived after a reboot may not report their program yet; asks those again
+    /// until `deadline`.
+    fn missing_roles(
+        &self,
+        tab: &Value,
+        deadline: std::time::Instant,
+    ) -> Result<Option<Vec<&'static str>>> {
+        let hc = self.find_hc().ok_or_else(|| {
+            Exit::new(
+                1,
+                "herdr-core(hc)를 찾지 못해 상황판 칸 상태를 확인할 수 없습니다.",
+            )
+        })?;
+        let mut pending: Vec<String> = elements(field(tab, "terminals")?)?
+            .into_iter()
+            .map(|item| alternative(&item["terminal"]))
+            .collect();
+        let mut running = Vec::new();
+        let mut busy = None;
+        loop {
+            let mut unknown = Vec::new();
+            for terminal in pending {
+                match self.occupant(&hc, &terminal) {
+                    Occupant::Board(role) => running.push(role),
+                    Occupant::Idle => {}
+                    Occupant::Unknown(what) => unknown.push((terminal, what)),
+                    Occupant::Busy(what) => busy = busy.or(Some(what)),
+                }
+            }
+            let missing: Vec<_> = self
+                .roles()
+                .into_iter()
+                .filter(|role| !running.iter().any(|run| run == role))
+                .collect();
+            if missing.is_empty() {
+                return Ok(None);
+            }
+            if let Some(what) = busy {
+                return Err(Exit::new(
+                    1,
+                    format!("상황판 탭에서 다른 작업이 실행 중이라 다시 만들지 않았습니다: {what}"),
+                ));
+            }
+            let Some((_, what)) = unknown.first() else {
+                return Ok(Some(missing));
+            };
+            if std::time::Instant::now() >= deadline {
+                return Err(Exit::new(
+                    1,
+                    format!("상황판 탭 상태를 확인하지 못해 다시 만들지 않았습니다: {what}"),
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            pending = unknown.into_iter().map(|(terminal, _)| terminal).collect();
+        }
+    }
+
+    /// Waits until the app answers and shows the board space (and its board tab), up to
+    /// `wait` seconds.
+    fn space_when_ready(&self, wait: u64) -> Result<Value> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
+        loop {
+            // An app that is still starting may fail or answer with a partial document.
+            let found = self.list_quietly().and_then(|doc| {
+                Ok(spaces(&doc)?
+                    .into_iter()
+                    .find(|space| space["name"] == self.name)
+                    .cloned())
+            });
+            let late = std::time::Instant::now() >= deadline;
+            if let Ok(Some(space)) = &found {
+                // The app may list a space before it restores the space's tabs. When waiting,
+                // hold on until the board tab shows up, or the wait ends.
+                let has_tab = items(&space["tabs"])
+                    .iter()
+                    .any(|tab| tab["name"] == self.tab);
+                if wait == 0 || has_tab || late {
+                    return Ok(space.clone());
+                }
+            }
+            if late {
+                return match found {
+                    Ok(_) => Err(Exit::new(
+                        1,
+                        format!(
+                            "상황판 공간이 없습니다: {} (처음이면 'herdr-statusboard up')",
+                            self.name
+                        ),
+                    )),
+                    Err(err) => Err(err),
+                };
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+
+    /// The old board tab's position, after checking it again on a fresh listing: `None`
+    /// when every board runs; an error when it changed or something else runs in it.
+    fn recheck(&self, space_id: &str, tab: &Value) -> Result<Option<usize>> {
+        let id = raw(&tab["id"]);
+        let doc = self.list()?;
+        let mut found = None;
+        for space in spaces(&doc)? {
+            if raw(&space["id"]) != space_id {
+                continue;
+            }
+            for (index, tab) in elements(field(space, "tabs")?)?.into_iter().enumerate() {
+                if raw(&tab["id"]) == id {
+                    found = found.or(Some((index, tab)));
+                }
+            }
+        }
+        let (index, fresh) = found
+            .filter(|(_, fresh)| fresh["name"] == self.tab)
+            .ok_or_else(|| Exit::new(1, "상황판 탭이 그사이 바뀌었습니다. 다시 실행하세요."))?;
+        if items(&fresh["terminals"]).is_empty() && !items(&tab["terminals"]).is_empty() {
+            return Err(Exit::new(
+                1,
+                "상황판 탭의 칸 목록이 그사이 비었습니다. 다시 실행하세요.",
+            ));
+        }
+        let grace = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        Ok(self.missing_roles(fresh, grace)?.map(|_| index))
+    }
+
+    /// Restarts the boards in an existing space after a reboot left their panes as plain
+    /// shells or closed them. Rebuilds the board tab only when nothing else runs in it.
+    fn restore(&self, wait: u64) -> Result {
+        // The login job and a manual run could otherwise both rebuild the tab. One lock per
+        // user, in a folder that is always writable, whatever path names the config.
+        let lock_path = self
+            .cfg
+            .home()
+            .join(".cache/herdr-statusboard/restore.lock");
+        if let Some(dir) = lock_path.parent() {
+            fs::create_dir_all(dir)
+                .map_err(|err| Exit::new(1, format!("mkdir: {}: {err}", dir.display())))?;
+        }
+        let lock = File::create(&lock_path)
+            .map_err(|err| Exit::new(1, format!("{}: {err}", lock_path.display())))?;
+        // SAFETY: flock only reads the descriptor, which `lock` keeps open until return.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(Exit::new(
+                1,
+                "다른 restore가 이미 실행 중입니다(로그인 예약일 수 있음). 끝난 뒤 다시 실행하세요.",
+            ));
+        }
+        if self.bottom == "agents" {
+            sync_mod(self.cfg)?;
+        }
+        let mut space = self.space_when_ready(wait)?;
+        // Terminals revived after a reboot may report their program a little after the app
+        // answers; give them time from now, not from when the wait began.
+        let settle = std::time::Duration::from_secs(if wait > 0 { 60 } else { 5 });
+        // The app may list the board tab before it re-attaches the tab's terminals. A tab
+        // with no terminals cannot be checked yet, so wait for them while settling.
+        let attached = std::time::Instant::now() + settle;
+        let count = |space: &Value| {
+            items(&space["tabs"])
+                .iter()
+                .find(|tab| tab["name"] == self.tab)
+                .map(|tab| items(&tab["terminals"]).len())
+        };
+        let mut seen = None;
+        while wait > 0 && std::time::Instant::now() < attached {
+            // Go on once the board tab lists terminals and the same number twice in a row.
+            let now = count(&space);
+            if now.is_some_and(|count| count > 0) && now == seen {
+                break;
+            }
+            seen = now;
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let id = raw(&space["id"]);
+            if let Some(fresh) = self.list_quietly().ok().and_then(|doc| {
+                items(&doc["spaces"])
+                    .iter()
+                    .find(|space| raw(&space["id"]) == id)
+                    .cloned()
+            }) {
+                space = fresh;
+            }
+        }
+        let tabs = elements(field(&space, "tabs")?)?;
+        if tabs.iter().filter(|tab| tab["name"] == self.tab).count() > 1 {
+            return Err(Exit::new(
+                1,
+                format!(
+                    "'{}' 탭이 여러 개입니다. 하나만 남기고 닫은 뒤 다시 실행하세요.",
+                    self.tab
+                ),
+            ));
+        }
+        let old = tabs
+            .iter()
+            .position(|tab| tab["name"] == self.tab)
+            .map(|index| (index, tabs[index]));
+        if let Some((_, tab)) = old {
+            if items(&tab["terminals"]).is_empty() {
+                return Err(Exit::new(
+                    1,
+                    "상황판 탭의 칸을 아직 확인할 수 없어 다시 만들지 않았습니다. 잠시 뒤 다시 실행하세요. 빈 탭이면 직접 닫은 뒤 실행하세요.",
+                ));
+            }
+            let Some(missing) = self.missing_roles(tab, std::time::Instant::now() + settle)? else {
+                println!("상황판이 이미 켜져 있습니다: {} / {}", self.name, self.tab);
+                return Ok(());
+            };
+            println!("꺼진 상황판: {}", missing.join(", "));
+        }
+        // What the person is looking at, to return to after sizing. A missing or odd status
+        // reply only means there is no view to return to.
+        let shown = self
+            .call(&["status"])
+            .ok()
+            .and_then(|out| serde_json::from_str::<Value>(&out).ok())
+            .map(|status| alternative(&status["tab"]))
+            .unwrap_or_default();
+        let entry = self.argv(self.roles()[0])?;
+        let output = self.action(&[
+            "do",
+            "tab.new",
+            "--space",
+            &raw(&space["id"]),
+            "--name",
+            self.tab,
+            "--folder",
+            self.cfg.default("WORK_FOLDER", self.cfg.get("HOME")),
+            "--argv",
+            &entry,
+            "--focus",
+            "false",
+        ])?;
+        let created = parse(&output)?;
+        let new_tab = alternative(&created["tab"]);
+        let close = |id: &str| self.action(&["do", "tab.close", "--id", id, "--confirmed", "true"]);
+        if new_tab.is_empty() {
+            // Without its id the new tab cannot be swapped in; take it away again.
+            if let Ok(Some(pane)) = self.pane_of(&alternative(&created["terminal"])) {
+                let _ = self.action(&["do", "pane.close", "--pane", &pane]);
+            }
+            return Err(Exit::new(
+                1,
+                format!("새 탭의 id를 받지 못했습니다: {output}"),
+            ));
+        }
+        // Lay out the new tab before the old one goes, so a failure here leaves the old tab.
+        let terminal = alternative(&created["terminal"]);
+        let built = self.pane_of(&terminal).and_then(|pane| {
+            let pane = pane.ok_or_else(|| {
+                Exit::new(
+                    1,
+                    format!("탭은 만들었지만 pane을 찾지 못했습니다: {output}"),
+                )
+            })?;
+            let env = self.arrange(&pane)?;
+            Ok((pane, env))
+        });
+        let (pane, env) = match built {
+            Ok(built) => built,
+            Err(err) => {
+                if close(&new_tab).is_err() {
+                    println!("참고: 새로 만든 상황판 탭을 닫지 못했습니다. 같은 이름의 탭 하나를 직접 닫으세요.");
+                }
+                return Err(err);
+            }
+        };
+        if let Some((_, tab)) = old {
+            // Check the old tab again, right before closing it, on a fresh listing: someone
+            // may have started a program in it (or split it) meanwhile.
+            let index = match self.recheck(&raw(&space["id"]), tab) {
+                Ok(Some(index)) => index,
+                done => {
+                    if close(&new_tab).is_err() {
+                        println!("참고: 새로 만든 상황판 탭을 닫지 못했습니다. 같은 이름의 탭 하나를 직접 닫으세요.");
+                    }
+                    if let Ok(None) = done {
+                        println!("상황판이 이미 켜져 있습니다: {} / {}", self.name, self.tab);
+                    }
+                    return done.map(drop);
+                }
+            };
+            if let Err(err) = close(&raw(&tab["id"])) {
+                if close(&new_tab).is_err() {
+                    println!("참고: 새로 만든 상황판 탭도 닫지 못했습니다. 같은 이름의 탭 하나를 직접 닫으세요.");
+                }
+                return Err(err);
+            }
+            // Herdr counts tab positions from 1. A tab left at the end still works.
+            let index = (index + 1).to_string();
+            if self
+                .action(&["do", "tab.move", "--id", &new_tab, "--index", &index])
+                .is_err()
+            {
+                println!("참고: 상황판 탭을 원래 자리로 옮기지 못했습니다.");
+            }
+        }
+        // Herdr resizes only panes on screen: show the new tab while sizing it. A person who
+        // was looking at the old board tab stays on the new one.
+        let back = match old {
+            Some((_, tab)) if raw(&tab["id"]) == shown => new_tab.clone(),
+            _ => shown,
+        };
+        // Without a known view to return to, leave the screen alone and skip sizing.
+        let sized = !new_tab.is_empty()
+            && !back.is_empty()
+            && self.action(&["do", "tab.select", "--id", &new_tab]).is_ok()
+            && self.size(&pane, env.as_deref(), 20).is_ok();
+        if !back.is_empty()
+            && back != new_tab
+            && self.action(&["do", "tab.select", "--id", &back]).is_err()
+        {
+            println!("참고: 보던 탭으로 돌아가지 못했습니다.");
+        }
+        if !sized {
+            println!(
+                "참고: 칸 크기를 맞추지 못했습니다. 상황판 탭을 연 뒤 칸 경계를 직접 조정하세요."
+            );
+        }
+        println!("상황판을 다시 켰습니다: {} / {}", self.name, self.tab);
         Ok(())
     }
 
@@ -391,10 +892,7 @@ impl App<'_> {
         if !status.is_empty() {
             return Err(Exit::new(1, format!("하단 터미널({bottom})에 실행 중인 에이전트 상태({status})가 있어 닫지 않았습니다.")));
         }
-        if !matches!(
-            foreground.as_str(),
-            "" | "zsh" | "bash" | "sh" | "fish" | "-zsh" | "-bash" | "-sh" | "-fish"
-        ) {
+        if !is_shell(&foreground) {
             return Err(Exit::new(1, format!("하단 터미널({bottom})에서 '{foreground}'가 실행 중이라 닫지 않았습니다. 종료한 뒤 다시 실행하세요.")));
         }
         if non_flag {
@@ -436,6 +934,14 @@ impl App<'_> {
     }
 }
 
+/// Shells that count as "nothing running" in a pane that may be closed or replaced.
+fn is_shell(name: &str) -> bool {
+    matches!(
+        name,
+        "" | "zsh" | "bash" | "sh" | "fish" | "-zsh" | "-bash" | "-sh" | "-fish"
+    )
+}
+
 fn parse(output: &str) -> Result<Value> {
     if output.is_empty() {
         return Ok(Value::Null);
@@ -450,6 +956,7 @@ pub fn run(
     quota_pane: &str,
     subcommand: &str,
     no_focus: bool,
+    wait: u64,
 ) -> Result {
     if subcommand == "replace-bottom" && bottom != "agents" {
         return Err(Exit::new(1, format!("설정의 BOTTOM_PANE이 '{bottom}'입니다. 에이전트 관제 표로 교체하려면 agents(기본값)로 두세요.")));
@@ -477,9 +984,9 @@ pub fn run(
         quota_side: quota_pane == "side" && !cfg.get("QUOTA_PROVIDERS").is_empty(),
         factory: !cfg.get("FACTORY_FEED").is_empty(),
     };
-    if subcommand == "up" {
-        app.up()
-    } else {
-        app.replace_bottom(no_focus)
+    match subcommand {
+        "up" => app.up(),
+        "restore" => app.restore(wait),
+        _ => app.replace_bottom(no_focus),
     }
 }

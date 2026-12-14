@@ -41,6 +41,7 @@ fn usage(path: &Path) -> String {
 Usage:
   herdr-statusboard up                          Herdr에 상황판 공간을 만든다 (이미 있으면 보여 주기만 한다)
   herdr-statusboard replace-bottom [--no-focus] 이미 열려 있는 상황판의 하단 셸 칸을 에이전트 관제 표로 교체한다
+  herdr-statusboard restore [--wait 초]         재부팅 등으로 꺼진 상황판 칸을 다시 켠다 (--wait: 앱이 뜰 때까지 기다림)
   herdr-statusboard env [--once]                환경 상태판 (명령·HTTP·Jenkins·포트·구독 한도)
   herdr-statusboard factory [--once]            공장 상황판 (FACTORY_FEED 피드와 herdr-sched 예약)
   herdr-statusboard quota [--once|--json]       개인 구독 한도 (Claude Code·Codex·AGY·Kiro · 기본 30분 주기)
@@ -117,9 +118,14 @@ fn validate_pane<'a>(cfg: &'a Config, key: &str, allowed: &[&'a str]) -> Result<
     ))
 }
 
+fn restore_usage() -> Exit {
+    Exit::new(2, "사용법: herdr-statusboard restore [--wait 초]")
+}
+
 fn run(args: &[String]) -> Result {
     let original = Config::current();
     let path = config_path(&original);
+    let mut wait = 0;
     let (cmd, flags) = args
         .split_first()
         .map_or(("", &[][..]), |(name, rest)| (name.as_str(), rest));
@@ -138,6 +144,18 @@ fn run(args: &[String]) -> Result {
                 return Err(Exit::new(2, format!("알 수 없는 옵션: {arg}")));
             }
         }
+        "restore" => {
+            wait = match flags {
+                [] => 0,
+                // One day at most; larger values overflow the deadline arithmetic.
+                [flag, secs] if flag == "--wait" => secs
+                    .parse()
+                    .ok()
+                    .filter(|secs| *secs <= 86_400)
+                    .ok_or_else(restore_usage)?,
+                _ => return Err(restore_usage()),
+            };
+        }
         "up" | "env" | "factory" | "quota" => {}
         _ => {
             return Err(Exit::new(
@@ -151,7 +169,7 @@ fn run(args: &[String]) -> Result {
     }
     let source_args = if cmd == "up" {
         args
-    } else if cmd == "replace-bottom" {
+    } else if cmd == "replace-bottom" || cmd == "restore" {
         &[]
     } else {
         flags
@@ -182,10 +200,11 @@ fn run(args: &[String]) -> Result {
             }
             envboard::run(&cfg, flags)
         }
-        "up" | "replace-bottom" => {
+        "up" | "replace-bottom" | "restore" => {
             let bottom = validate_pane(&cfg, "BOTTOM_PANE", &["agents", "shell", "none"])?;
             let pane = validate_pane(&cfg, "QUOTA_PANE", &["side", "inline"])?;
-            herdr::run(&cfg, &path, bottom, pane, cmd, !flags.is_empty())
+            let no_focus = cmd == "replace-bottom" && !flags.is_empty();
+            herdr::run(&cfg, &path, bottom, pane, cmd, no_focus, wait)
         }
         _ => unreachable!(),
     }
