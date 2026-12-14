@@ -46,6 +46,7 @@ herdr-statusboard up
 | 명령 | 하는 일 |
 |------|---------|
 | `herdr-statusboard up` | Herdr에 상황판 공간을 만든다 |
+| `herdr-statusboard restore [--wait 초]` | 꺼진 상황판 칸을 다시 켠다. 다른 탭을 보고 있었으면 그 화면으로 돌아간다 |
 | `herdr-statusboard replace-bottom [--no-focus]` | 이미 열려 있는 상황판의 하단 셸 칸을 에이전트 관제 표로 교체한다 |
 | `herdr-statusboard env [--once]` | 환경 상태판 (`QUOTA_PANE="inline"`이면 구독 한도 섹션 포함) |
 | `herdr-statusboard factory [--once]` | 공장 상황판 |
@@ -54,6 +55,8 @@ herdr-statusboard up
 | `herdr-statusboard version` | 버전 |
 
 설정 파일 위치는 `HERDR_STATUSBOARD_CONFIG`로 바꿀 수 있습니다. 기본값은 `~/.config/herdr-statusboard/config`입니다.
+
+재부팅 뒤 Herdr가 빈 셸로 복원한 상황판 칸은 `restore`로 다시 켤 수 있습니다. macOS에서 `scripts/login-restore.sh`를 실행하면 로그인할 때마다 `restore --wait 600`을 실행하는 LaunchAgent를 등록하며, 제거는 `scripts/login-restore.sh --uninstall`입니다.
 
 ## 설정
 
@@ -80,7 +83,7 @@ herdr-statusboard up
 
 `COMMAND_CHECKS`의 명령은 `bash -c`로 실행되고, 설정 파일의 변수를 그대로 쓸 수 있습니다(설정은 모두 환경 변수로 넘어갑니다). `#`으로 시작하는 줄과 빈 줄은 건너뜁니다. 점검 하나는 `CHECK_TIMEOUT`초(기본 15초)가 지나면 자식 프로세스까지 함께 종료되고, "시간 초과"로 표시됩니다.
 
-`INTERVAL`, `TOP_PX`, `MAIN_PX`, `FACTORY_INTERVAL`, `FACTORY_STALE_MIN`처럼 주기와 창 크기를 정하는 값도 설정에서 바꿀 수 있습니다. 창 크기는 픽셀 단위라서 모니터마다 맞춰야 할 수 있습니다. 구분선을 직접 끌어서 조정해도 됩니다.
+`INTERVAL`, `TOP_PX`, `MAIN_PX`, `ENV_PX`(구독 한도 칸이 옆에 있을 때 가운데 환경 칸을 넓히는 픽셀, 기본 `0`), `FACTORY_INTERVAL`, `FACTORY_STALE_MIN`처럼 주기와 창 크기를 정하는 값도 설정에서 바꿀 수 있습니다. 창 크기는 픽셀 단위라서 모니터마다 맞춰야 할 수 있습니다. 구분선을 직접 끌어서 조정해도 됩니다.
 
 ## 안전
 
