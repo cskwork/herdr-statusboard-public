@@ -1,14 +1,26 @@
-use std::ffi::{CString, OsStr};
-use std::fs::{self, File};
+#[cfg(unix)]
+use std::ffi::CString;
+use std::ffi::OsStr;
+use std::fs;
+#[cfg(unix)]
+use std::fs::File;
+#[cfg(unix)]
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Stdio;
 use std::sync::LazyLock;
+#[cfg(unix)]
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use chrono::{DateTime, FixedOffset, TimeDelta};
 use regex::{Captures, Regex};
@@ -16,12 +28,13 @@ use rusqlite::{types::ValueRef, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 
 use super::{http_get_json, normalize_window, quota_bin, result, shorten_accounts, Context};
-use crate::common::{
-    augmented_path, in_cwd, iso_time, parse_ts, py_str, stop_signal, truth, wait_child, Config,
-};
+#[cfg(unix)]
+use crate::common::{augmented_path, stop_signal, wait_child};
+use crate::common::{in_cwd, iso_time, parse_ts, py_str, truth, Config};
 
 const AGY_SOURCE: &str = "agy-usage";
 const AGY_LOGIN: &str = "로그인 필요";
+#[cfg_attr(windows, allow(dead_code))]
 const AGY_TIMEOUT: &str = "agy /usage 시간 초과";
 const AGY_DONE: &str = "Within each group";
 const CURRENT: &str = "현재 계정";
@@ -102,6 +115,7 @@ fn agy_auth_account(error: &str) -> Value {
     })
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn agy_cwd(cfg: &Config) -> PathBuf {
     let override_path = cfg.get("QUOTA_AGY_CWD").trim();
     if !override_path.is_empty() {
@@ -133,6 +147,18 @@ fn agy_cwd(cfg: &Config) -> PathBuf {
     home.to_path_buf()
 }
 
+/// AGY shows its limits only in an interactive terminal, which needs a Unix PTY here.
+#[cfg(windows)]
+fn run_agy(_ctx: &Context, _binary: &Path) -> Result<String, String> {
+    Err("Windows에서는 AGY 한도를 읽지 못합니다".to_owned())
+}
+
+#[cfg(windows)]
+pub(crate) fn exec_agy(_binary: Option<&OsStr>) -> i32 {
+    1
+}
+
+#[cfg(unix)]
 fn agy_pty() -> io::Result<(File, File)> {
     let mut master = -1;
     let mut slave = -1;
@@ -165,6 +191,7 @@ fn agy_pty() -> io::Result<(File, File)> {
     }
 }
 
+#[cfg(unix)]
 fn run_agy(ctx: &Context, binary: &Path) -> Result<String, String> {
     let (mut master, slave) = agy_pty().map_err(short_io_error)?;
     let launcher = std::env::current_exe().map_err(short_io_error)?;
@@ -191,6 +218,7 @@ fn run_agy(ctx: &Context, binary: &Path) -> Result<String, String> {
     outcome
 }
 
+#[cfg(unix)]
 pub(crate) fn exec_agy(binary: Option<&OsStr>) -> i32 {
     let Some(binary) = binary.and_then(|path| CString::new(path.as_bytes()).ok()) else {
         return 1;
@@ -211,6 +239,7 @@ pub(crate) fn exec_agy(binary: Option<&OsStr>) -> i32 {
     1
 }
 
+#[cfg(unix)]
 fn signal_agy(pid: u32, signal: i32) {
     // SAFETY: pid is the still-owned child's process ID. If the launcher has not called
     // setsid yet, the group does not exist and the signal must target the child directly.
@@ -224,10 +253,12 @@ fn signal_agy(pid: u32, signal: i32) {
     }
 }
 
+#[cfg(unix)]
 fn short_io_error(error: io::Error) -> String {
     error.to_string().chars().take(60).collect()
 }
 
+#[cfg(unix)]
 fn drain_until<'a>(
     master: &mut File,
     buffer: &mut Vec<u8>,
@@ -266,6 +297,7 @@ fn drain_until<'a>(
     None
 }
 
+#[cfg(unix)]
 fn read_agy_usage(master: &mut File, timeout: u64) -> Result<String, &'static str> {
     let deadline = Instant::now() + Duration::from_secs(timeout.max(4));
     let now = Instant::now();
@@ -330,6 +362,7 @@ fn read_agy_usage(master: &mut File, timeout: u64) -> Result<String, &'static st
     Ok(strip_pty_ansi(&buffer))
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn strip_pty_ansi(bytes: &[u8]) -> String {
     let clean = String::from_utf8_lossy(bytes);
     let clean = ANSI_FORWARD.replace_all(&clean, |captures: &Captures<'_>| {

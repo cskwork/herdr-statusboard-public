@@ -1,11 +1,17 @@
 use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::ffi::{CString, OsStr, OsString};
+#[cfg(unix)]
+use std::ffi::CString;
+use std::ffi::{OsStr, OsString};
+#[cfg(unix)]
 use std::fs::File;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::fd::FromRawFd;
+#[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -38,12 +44,39 @@ pub struct Config {
 
 impl Config {
     pub fn current() -> Self {
-        Self {
+        #[allow(unused_mut)]
+        let mut cfg = Self {
             vars: std::env::vars_os().collect(),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        };
+        // Windows names the home folder USERPROFILE. HOME stands for it everywhere here.
+        #[cfg(windows)]
+        if cfg.get("HOME").is_empty() {
+            let profile = cfg.get("USERPROFILE").to_owned();
+            cfg.set("HOME", &profile);
         }
+        cfg
     }
 
+    /// Windows has no bash to source the file with: reads its plain assignments instead.
+    #[cfg(windows)]
+    pub fn load(&self, path: &Path, _args: &[String]) -> Result<Self> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|err| Exit::new(1, format!("{}: {err}", path.display())))?;
+        let assigned = crate::conf::parse(&text, &|name| {
+            self.lookup(name)
+                .and_then(|value| value.to_str())
+                .map(str::to_owned)
+        })
+        .map_err(|err| Exit::new(2, format!("설정 오류: {}:{err}", path.display())))?;
+        let mut cfg = self.clone();
+        for (name, value) in assigned {
+            cfg.set(&name, &value);
+        }
+        Ok(cfg)
+    }
+
+    #[cfg(unix)]
     pub fn load(&self, path: &Path, args: &[String]) -> Result<Self> {
         const DELIMITER: &[u8] = b"\0herdr-statusboard-config\0";
         let output = self
@@ -94,10 +127,26 @@ printf '\0herdr-statusboard-config\0%s\0' "$(pwd -P)"
     }
 
     pub fn or<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
-        self.vars
-            .get(OsStr::new(key))
+        self.lookup(key)
             .and_then(|s| s.to_str())
             .unwrap_or(fallback)
+    }
+
+    /// Windows variable names ignore case (`Path` is `PATH`).
+    fn lookup(&self, key: &str) -> Option<&OsString> {
+        self.vars.get(OsStr::new(key)).or_else(|| {
+            if cfg!(windows) {
+                self.vars
+                    .iter()
+                    .find(|(name, _)| {
+                        name.to_str()
+                            .is_some_and(|name| name.eq_ignore_ascii_case(key))
+                    })
+                    .map(|(_, value)| value)
+            } else {
+                None
+            }
+        })
     }
 
     pub fn default<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
@@ -110,6 +159,13 @@ printf '\0herdr-statusboard-config\0%s\0' "$(pwd -P)"
     }
 
     pub fn set(&mut self, key: &str, value: &str) {
+        if cfg!(windows) {
+            self.vars.retain(|name, _| {
+                !name
+                    .to_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(key))
+            });
+        }
         self.vars.insert(key.into(), value.into());
     }
 
@@ -129,7 +185,7 @@ printf '\0herdr-statusboard-config\0%s\0' "$(pwd -P)"
             "SSL_CERT_FILE",
             "SSL_CERT_DIR",
         ] {
-            if let Some(value) = self.vars.get(OsStr::new(key)) {
+            if let Some(value) = self.lookup(key) {
                 std::env::set_var(key, value);
             } else {
                 std::env::remove_var(key);
@@ -163,21 +219,54 @@ printf '\0herdr-statusboard-config\0%s\0' "$(pwd -P)"
 
     pub fn worker_command(&self, name: &str) -> io::Result<Command> {
         // An explicit executable path avoids Rust's fork fallback when PATH was overridden.
-        let path = if name.contains('/') {
+        let path = if has_separator(name) {
             in_cwd(self, Path::new(name))
         } else {
-            find_bin(self, name, false).ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))?
+            find_bin(self, name, false).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?
         };
         Ok(self.command_path(path.as_os_str()))
     }
 }
 
+#[cfg(unix)]
 pub fn executable(path: &Path) -> bool {
     path.is_file()
         && CString::new(path.as_os_str().as_bytes()).is_ok_and(|path| {
             // SAFETY: the C string is NUL-terminated and stays alive for the call.
             unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
         })
+}
+
+/// Windows has no execute bit: any file runs (by its extension).
+#[cfg(windows)]
+pub fn executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// A command name that is a path, not a name to look up in PATH.
+pub fn has_separator(name: &str) -> bool {
+    name.contains('/') || (cfg!(windows) && name.contains('\\'))
+}
+
+/// The file names that run `name`: on Windows also with each PATHEXT extension.
+fn program_names(cfg: &Config, name: &str) -> Vec<String> {
+    if !cfg!(windows) {
+        return vec![name.to_owned()];
+    }
+    let exts: Vec<_> = cfg
+        .default("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        .split(';')
+        .filter(|ext| !ext.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if exts
+        .iter()
+        .any(|ext| name.to_ascii_lowercase().ends_with(ext.as_str()))
+    {
+        vec![name.to_owned()]
+    } else {
+        exts.iter().map(|ext| format!("{name}{ext}")).collect()
+    }
 }
 
 pub fn in_cwd(cfg: &Config, path: &Path) -> PathBuf {
@@ -190,8 +279,7 @@ pub fn in_cwd(cfg: &Config, path: &Path) -> PathBuf {
 
 pub fn augmented_path(cfg: &Config) -> OsString {
     let path = cfg
-        .vars
-        .get(OsStr::new("PATH"))
+        .lookup("PATH")
         .map(OsString::as_os_str)
         .unwrap_or_default();
     let mut paths = std::env::split_paths(path)
@@ -213,21 +301,30 @@ pub fn find_bin(cfg: &Config, name: &str, augmented: bool) -> Option<PathBuf> {
     if name.is_empty() {
         return None;
     }
-    if name.contains('/') {
+    if has_separator(name) {
         let candidate = in_cwd(cfg, Path::new(name));
-        return executable(&candidate).then_some(candidate);
+        if !cfg!(windows) {
+            return executable(&candidate).then_some(candidate);
+        }
+        return program_names(cfg, &candidate.to_string_lossy())
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| executable(p));
     }
     let augmented_path;
     let path = if augmented {
         augmented_path = self::augmented_path(cfg);
         augmented_path.as_os_str()
     } else {
-        cfg.vars
-            .get(OsStr::new("PATH"))
-            .map_or(OsStr::new("/usr/bin:/bin"), OsString::as_os_str)
+        cfg.lookup("PATH").map_or(
+            OsStr::new(if cfg!(windows) { "" } else { "/usr/bin:/bin" }),
+            OsString::as_os_str,
+        )
     };
+    let names = program_names(cfg, name);
     std::env::split_paths(path)
-        .map(|dir| in_cwd(cfg, &dir.join(name)))
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .map(|p| in_cwd(cfg, &p))
         .find(|p| executable(p))
 }
 
@@ -323,13 +420,15 @@ static STOP: AtomicI32 = AtomicI32::new(0);
 static RESIZED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn signal_handler(signal: libc::c_int) {
+    #[cfg(unix)]
     if signal == libc::SIGWINCH {
         RESIZED.store(true, Ordering::Relaxed);
-    } else {
-        STOP.store(signal, Ordering::Relaxed);
+        return;
     }
+    STOP.store(signal, Ordering::Relaxed);
 }
 
+#[cfg(unix)]
 pub fn install_signals(resize: bool) {
     // SAFETY: the handler only writes lock-free atomics.
     unsafe {
@@ -338,6 +437,17 @@ pub fn install_signals(resize: bool) {
         }
         if resize {
             libc::signal(libc::SIGWINCH, signal_handler as libc::sighandler_t);
+        }
+    }
+}
+
+/// Windows has no resize signal: a resized board shows at its next refresh.
+#[cfg(windows)]
+pub fn install_signals(_resize: bool) {
+    // SAFETY: the handler only writes lock-free atomics.
+    unsafe {
+        for signal in [libc::SIGTERM, libc::SIGINT] {
+            libc::signal(signal, signal_handler as libc::sighandler_t);
         }
     }
 }
@@ -583,12 +693,73 @@ pub fn py_io_error(error: &io::Error, path: &Path) -> String {
     )
 }
 
+#[cfg(unix)]
 pub fn exit_code(status: ExitStatus) -> i32 {
     status
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or_default())
 }
 
+#[cfg(windows)]
+pub fn exit_code(status: ExitStatus) -> i32 {
+    status.code().unwrap_or(1)
+}
+
+/// A Windows job object holding a child and every program it starts, even ones whose parent
+/// has ended: the stand-in for a Unix process group.
+#[cfg(windows)]
+pub struct Job(isize);
+
+#[cfg(windows)]
+mod job_api {
+    #[link(name = "kernel32")]
+    extern "system" {
+        pub fn CreateJobObjectW(attributes: *mut std::ffi::c_void, name: *const u16) -> isize;
+        pub fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
+        pub fn TerminateJobObject(job: isize, exit_code: u32) -> i32;
+        pub fn CloseHandle(handle: isize) -> i32;
+    }
+}
+
+#[cfg(windows)]
+impl Job {
+    /// Puts `child` in a new job. `None` when Windows refuses; the caller then ends the
+    /// child alone.
+    pub fn of(child: &Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: plain handle calls; the job handle is closed by Drop, the child's stays
+        // owned by `child`.
+        unsafe {
+            let job = job_api::CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if job == 0 {
+                return None;
+            }
+            let job = Self(job);
+            (job_api::AssignProcessToJobObject(job.0, child.as_raw_handle() as isize) != 0)
+                .then_some(job)
+        }
+    }
+
+    pub fn terminate(&self) {
+        // SAFETY: the handle is open until Drop.
+        unsafe {
+            job_api::TerminateJobObject(self.0, 1);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        // Closing does not end the programs: only a timeout or a stop does.
+        // SAFETY: the handle came from CreateJobObjectW and is closed once.
+        unsafe {
+            job_api::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(unix)]
 pub fn kill_group(pid: u32, signal: i32) {
     // SAFETY: the negative PID addresses the group created for this child.
     unsafe {
@@ -596,6 +767,7 @@ pub fn kill_group(pid: u32, signal: i32) {
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 pub fn wait_child(child: &mut Child, timeout: Duration) -> io::Result<bool> {
     let start = Instant::now();
     loop {
@@ -616,6 +788,12 @@ pub struct Captured {
     pub timed_out: bool,
 }
 
+#[cfg(windows)]
+fn pipe() -> io::Result<(io::PipeReader, io::PipeWriter)> {
+    io::pipe()
+}
+
+#[cfg(unix)]
 fn pipe() -> io::Result<(File, File)> {
     let mut fds = [0; 2];
     // SAFETY: pipe fills both descriptors, which File closes on drop.
@@ -643,7 +821,9 @@ pub fn limited(
     }
 
     // Child commands have their own process group so descendants receive the same deadline.
-    command.process_group(0).stdin(Stdio::null());
+    #[cfg(unix)]
+    command.process_group(0);
+    command.stdin(Stdio::null());
     let shared = if merge {
         let (read, write) = pipe()?;
         command.stdout(write.try_clone()?).stderr(write);
@@ -656,19 +836,40 @@ pub fn limited(
     command.stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = child?;
     let pid = child.id();
+    // Programs the child starts from here on join its job, so a timeout ends them too.
+    #[cfg(windows)]
+    let job = Job::of(&child);
     let start = Instant::now();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    thread::scope(|scope| {
-        let out =
-            scope.spawn(move || shared.map_or_else(|| stdout.map_or_else(Vec::new, drain), drain));
-        let err = scope.spawn(move || stderr.map_or_else(Vec::new, drain));
+    // Owned reader threads: on Windows a program outside the job (when Windows refused the
+    // job) can hold the pipe open after the kill, and its reader must not hold up the board.
+    let out =
+        thread::spawn(move || shared.map_or_else(|| stdout.map_or_else(Vec::new, drain), drain));
+    let err = thread::spawn(move || stderr.map_or_else(Vec::new, drain));
+    {
         let (status, timed_out) = loop {
             let status = child.try_wait()?;
             if let Some(status) = status.filter(|_| out.is_finished() && err.is_finished()) {
                 break (status, false);
             }
             let timed_out = timeout.is_some_and(|duration| start.elapsed() >= duration);
+            #[cfg(windows)]
+            if timed_out || stop_signal() != 0 {
+                // Ending the job ends the whole tree at once: no grace period to give.
+                let _ = (pid, term_grace);
+                if let Some(job) = &job {
+                    job.terminate();
+                }
+                let _ = child.kill();
+                let status = child.wait()?;
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while !(out.is_finished() && err.is_finished()) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                break (status, timed_out);
+            }
+            #[cfg(unix)]
             if timed_out || stop_signal() != 0 {
                 kill_group(pid, libc::SIGTERM);
                 if timed_out {
@@ -681,11 +882,19 @@ pub fn limited(
             }
             thread::sleep(Duration::from_millis(10));
         };
+        // A reader still blocked (Windows only, see above) is left behind with its output.
+        let join = |reader: thread::JoinHandle<Vec<u8>>| {
+            if cfg!(windows) && !reader.is_finished() {
+                Vec::new()
+            } else {
+                reader.join().unwrap_or_default()
+            }
+        };
         Ok(Captured {
             code: if timed_out { 142 } else { exit_code(status) },
-            stdout: out.join().unwrap_or_default(),
-            stderr: err.join().unwrap_or_default(),
+            stdout: join(out),
+            stderr: join(err),
             timed_out,
         })
-    })
+    }
 }

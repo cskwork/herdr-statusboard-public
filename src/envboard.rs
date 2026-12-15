@@ -8,6 +8,7 @@ use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
 use serde_json::Value;
 use std::io::{self, IsTerminal, Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::thread;
 use std::time::Duration;
@@ -448,17 +449,20 @@ fn quota_check(cfg: &Config, title: &str, timeout: u64, tty: bool, utf8: bool) -
     let capture = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .and_then(|path| {
+            let mut command = cfg.command(&path.to_string_lossy());
+            #[cfg(unix)]
+            command.arg0(crate::QUOTA_SECTION_ARG0);
+            #[cfg(windows)]
+            command.arg(crate::QUOTA_SECTION_ARG0);
             limited(
-                cfg.command(&path.to_string_lossy())
-                    .arg0(crate::QUOTA_SECTION_ARG0)
-                    .args([
-                        "--section",
-                        if tty {
-                            "--color=always"
-                        } else {
-                            "--color=never"
-                        },
-                    ]),
+                command.args([
+                    "--section",
+                    if tty {
+                        "--color=always"
+                    } else {
+                        "--color=never"
+                    },
+                ]),
                 Some(Duration::from_secs(timeout)),
                 false,
                 TERM_GRACE,
@@ -559,7 +563,7 @@ fn command_check(
     utf8: bool,
 ) -> CommandResult {
     let capture = limited(
-        cfg.command("/bin/bash").args(["-c", launch]),
+        &mut check_shell(cfg, launch),
         Some(timeout),
         true,
         TERM_GRACE,
@@ -590,6 +594,30 @@ fn command_check(
         },
     );
     CommandResult { code, at, line }
+}
+
+/// The shell that runs a COMMAND_CHECKS command: bash, or PowerShell on Windows.
+#[cfg(unix)]
+fn check_shell(cfg: &Config, launch: &str) -> std::process::Command {
+    let mut command = cfg.command("/bin/bash");
+    command.args(["-c", launch]);
+    command
+}
+
+#[cfg(windows)]
+fn check_shell(cfg: &Config, launch: &str) -> std::process::Command {
+    let mut command = cfg.command("powershell.exe");
+    // Windows PowerShell writes to a pipe in the console's code page unless told otherwise.
+    command.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        &format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; {launch}"),
+    ]);
+    command
 }
 
 fn client(cfg: &Config, timeout: Duration) -> Option<Client> {
@@ -744,6 +772,7 @@ fn jenkins_row(output: &[u8]) -> Option<String> {
 }
 
 /// TCP listeners as `lsof -F pn` output, or None when lsof cannot run.
+#[cfg(unix)]
 fn listen_ports(cfg: &Config) -> Option<Vec<u8>> {
     let mut command = cfg.worker_command("lsof").ok()?;
     limited(
@@ -755,6 +784,65 @@ fn listen_ports(cfg: &Config) -> Option<Vec<u8>> {
     .ok()
     .filter(|output| !output.timed_out)
     .map(|output| output.stdout)
+}
+
+/// TCP listeners from `netstat -ano`, written the way `lsof -F pn` lists them.
+#[cfg(windows)]
+fn listen_ports(cfg: &Config) -> Option<Vec<u8>> {
+    let mut command = cfg.worker_command("netstat").ok()?;
+    limited(
+        command.args(["-ano", "-p", "TCP"]),
+        Some(services::LIST_TIMEOUT),
+        false,
+        Duration::ZERO,
+    )
+    .ok()
+    .filter(|output| !output.timed_out && output.code == 0)
+    .and_then(|ipv4| {
+        // A second listing for IPv6: `-p TCP` leaves it out.
+        let mut command = cfg.worker_command("netstat").ok()?;
+        let ipv6 = limited(
+            command.args(["-ano", "-p", "TCPv6"]),
+            Some(services::LIST_TIMEOUT),
+            false,
+            Duration::ZERO,
+        )
+        .ok()
+        .filter(|output| !output.timed_out)
+        .map(|output| output.stdout)
+        .unwrap_or_default();
+        let text = String::from_utf8_lossy(&[ipv4.stdout, ipv6].concat()).into_owned();
+        Some(netstat_listeners(&text).into_bytes())
+    })
+}
+
+/// Listening rows of `netstat -ano` as `p<pid>` and `n<host>:<port>` lines. The state column
+/// is translated on some Windows languages, so a listener is told by its remote end `*:0`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn netstat_listeners(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        let [proto, local, remote, .., pid] = cols.as_slice() else {
+            continue;
+        };
+        if !proto.eq_ignore_ascii_case("TCP")
+            || !matches!(*remote, "0.0.0.0:0" | "[::]:0")
+            || pid.parse::<u32>().is_err()
+        {
+            continue;
+        }
+        let Some((host, port)) = local.rsplit_once(':') else {
+            continue;
+        };
+        let host = if matches!(host, "0.0.0.0" | "[::]") {
+            "*"
+        } else {
+            host
+        };
+        out.push_str(&format!("p{pid}\nn{host}:{port}\n"));
+    }
+    out
 }
 
 pub fn run(cfg: &Config, args: &[String]) -> Result {
@@ -894,5 +982,22 @@ pub fn run(cfg: &Config, args: &[String]) -> Result {
         }
     } else {
         refresh(interval, board.tty, || board.draw())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn netstat_listeners_keeps_listening_sockets() {
+        let text = "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State           PID\r\n\
+  TCP    0.0.0.0:135            0.0.0.0:0              수신 대기       1100\r\n\
+  TCP    127.0.0.1:18400        0.0.0.0:0              LISTENING       4242\r\n\
+  TCP    10.0.0.5:50000         20.1.2.3:443           ESTABLISHED     77\r\n\
+  TCP    [::]:8080              [::]:0                 LISTENING       9\r\n\
+  TCP    [::1]:5173             [::]:0                 LISTENING       10\r\n";
+        assert_eq!(
+            super::netstat_listeners(text),
+            "p1100\nn*:135\np4242\nn127.0.0.1:18400\np9\nn*:8080\np10\nn[::1]:5173\n"
+        );
     }
 }

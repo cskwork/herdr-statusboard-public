@@ -4,7 +4,9 @@ use crate::common::{
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -61,8 +63,18 @@ fn alternative(value: &Value) -> String {
     }
 }
 
+/// Spaces on this computer. The app also lists the spaces of connected machines, with
+/// `machine` set and ids prefixed `<machine>/`; the board never matches or touches those.
 fn spaces(doc: &Value) -> Result<Vec<&Value>> {
-    elements(field(doc, "spaces")?)
+    Ok(elements(field(doc, "spaces")?)?
+        .into_iter()
+        .filter(|space| is_local(space))
+        .collect())
+}
+
+fn is_local(space: &Value) -> bool {
+    let machine = &space["machine"];
+    (machine.is_null() || machine == "") && !raw(&space["id"]).contains('/')
 }
 
 fn named_tab<'a>(doc: &'a Value, name: &str, tab: &str) -> Result<Option<&'a Value>> {
@@ -110,8 +122,10 @@ fn sync_mod(cfg: &Config) -> Result {
     ] {
         let path = dest.join(name);
         if !fs::read(&path).is_ok_and(|existing| existing == content) {
-            OpenOptions::new()
-                .mode(0o644)
+            let mut options = OpenOptions::new();
+            #[cfg(unix)]
+            options.mode(0o644);
+            options
                 .create(true)
                 .truncate(true)
                 .write(true)
@@ -215,6 +229,7 @@ impl App<'_> {
         }
     }
 
+    #[cfg(unix)]
     fn argv(&self, command: &str) -> Result<String> {
         let path = std::env::current_exe()
             .and_then(fs::canonicalize)
@@ -223,6 +238,20 @@ impl App<'_> {
             "/usr/bin/env",
             format!("HERDR_STATUSBOARD_CONFIG={}", self.config_path.display()),
             path,
+            command
+        ])
+        .to_string())
+    }
+
+    /// Windows has no `env`: the config path goes in as `--config`. The path stays as started
+    /// (canonicalize would give a `\\?\` path).
+    #[cfg(windows)]
+    fn argv(&self, command: &str) -> Result<String> {
+        let path = std::env::current_exe().map_err(|err| Exit::new(1, err.to_string()))?;
+        Ok(json!([
+            path,
+            crate::CONFIG_FLAG,
+            self.config_path.display().to_string(),
             command
         ])
         .to_string())
@@ -438,17 +467,14 @@ impl App<'_> {
             .iter()
             .filter_map(Value::as_str)
             .collect();
-        let program = argv.first().map_or("", |arg| {
-            Path::new(arg)
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(arg)
-        });
+        let program = argv.first().map_or("", |arg| program_name(arg));
         if program == "herdr-statusboard" {
-            if let Some(role) = argv
-                .get(1)
-                .filter(|role| ["factory", "env", "quota"].contains(role))
-            {
+            // Boards started on Windows name their config first: `--config <path> <role>`.
+            let role = match argv.get(1) {
+                Some(&crate::CONFIG_FLAG) => argv.get(3),
+                role => role,
+            };
+            if let Some(role) = role.filter(|role| ["factory", "env", "quota"].contains(role)) {
                 return Occupant::Board((*role).to_owned());
             }
         }
@@ -459,7 +485,9 @@ impl App<'_> {
             }
             name = program.to_owned();
         }
-        if !is_shell(&name) || !argv.iter().skip(1).all(|arg| arg.starts_with('-')) {
+        if !is_shell(&name)
+            || !(own_shell(&info) || argv.iter().skip(1).all(|arg| arg.starts_with('-')))
+        {
             return Occupant::Busy(format!("{terminal} '{name}' 실행 중"));
         }
         // A background job (`cmd &`) or a stopped one (Ctrl-Z) is a child of the shell.
@@ -468,22 +496,53 @@ impl App<'_> {
         } else {
             &fg["pid"]
         });
+        match self.shell_has_children(&pid) {
+            Some(false) => Occupant::Idle,
+            Some(true) => Occupant::Busy(format!("{terminal} 셸에 작업이 남아 있음")),
+            None => Occupant::Unknown(format!("{terminal} 셸의 작업을 확인하지 못함")),
+        }
+    }
+
+    /// Whether the shell `pid` runs other programs; `None` when that cannot be told.
+    #[cfg(unix)]
+    fn shell_has_children(&self, pid: &str) -> Option<bool> {
         let mut pgrep = self.cfg.command("pgrep");
-        pgrep.args(["-P", &pid]);
+        pgrep.args(["-P", pid]);
         match limited(
             &mut pgrep,
             Some(Duration::from_secs(5)),
             false,
             Duration::from_millis(200),
         ) {
-            Ok(out) if !out.timed_out && out.code == 1 && pid.parse::<u32>().is_ok() => {
-                Occupant::Idle
-            }
-            Ok(out) if !out.timed_out && out.code == 0 => {
-                Occupant::Busy(format!("{terminal} 셸에 작업이 남아 있음"))
-            }
-            _ => Occupant::Unknown(format!("{terminal} 셸의 작업을 확인하지 못함")),
+            Ok(out) if !out.timed_out && out.code == 1 && pid.parse::<u32>().is_ok() => Some(false),
+            Ok(out) if !out.timed_out && out.code == 0 => Some(true),
+            _ => None,
         }
+    }
+
+    #[cfg(windows)]
+    fn shell_has_children(&self, pid: &str) -> Option<bool> {
+        let pid: u32 = pid.parse().ok()?;
+        let mut ps = self.cfg.command("powershell.exe");
+        ps.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("@(Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid}').Count"),
+        ]);
+        let out = limited(
+            &mut ps,
+            Some(Duration::from_secs(10)),
+            false,
+            Duration::ZERO,
+        )
+        .ok()?;
+        if out.timed_out || out.code != 0 {
+            return None;
+        }
+        let count: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+        Some(count > 0)
     }
 
     /// The board roles that are off in the tab: `None` when every board runs. When some
@@ -626,15 +685,41 @@ impl App<'_> {
             fs::create_dir_all(dir)
                 .map_err(|err| Exit::new(1, format!("mkdir: {}: {err}", dir.display())))?;
         }
-        let lock = File::create(&lock_path)
-            .map_err(|err| Exit::new(1, format!("{}: {err}", lock_path.display())))?;
-        // SAFETY: flock only reads the descriptor, which `lock` keeps open until return.
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(Exit::new(
+        let busy = || {
+            Exit::new(
                 1,
                 "다른 restore가 이미 실행 중입니다(로그인 예약일 수 있음). 끝난 뒤 다시 실행하세요.",
-            ));
-        }
+            )
+        };
+        #[cfg(unix)]
+        let _lock = {
+            let lock = File::create(&lock_path)
+                .map_err(|err| Exit::new(1, format!("{}: {err}", lock_path.display())))?;
+            // SAFETY: flock only reads the descriptor, which `lock` keeps open until return.
+            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                return Err(busy());
+            }
+            lock
+        };
+        // Windows: a file opened with no sharing cannot be opened again until it is closed.
+        #[cfg(windows)]
+        let _lock = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const ERROR_SHARING_VIOLATION: i32 = 32;
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(0)
+                .open(&lock_path)
+                .map_err(|err| {
+                    if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
+                        busy()
+                    } else {
+                        Exit::new(1, format!("{}: {err}", lock_path.display()))
+                    }
+                })?
+        };
         if self.bottom == "agents" {
             sync_mod(self.cfg)?;
         }
@@ -895,7 +980,7 @@ impl App<'_> {
         if !is_shell(&foreground) {
             return Err(Exit::new(1, format!("하단 터미널({bottom})에서 '{foreground}'가 실행 중이라 닫지 않았습니다. 종료한 뒤 다시 실행하세요.")));
         }
-        if non_flag {
+        if non_flag && !own_shell(&info) {
             return Err(Exit::new(
                 1,
                 format!("하단 터미널({bottom})에서 셸 스크립트가 실행 중이라 닫지 않았습니다."),
@@ -925,7 +1010,11 @@ impl App<'_> {
 
     fn find_hc(&self) -> Option<PathBuf> {
         let override_path = in_cwd(self.cfg, Path::new(self.cfg.get("HERDR_CORE")));
-        let home = self.cfg.home().join(".local/bin/herdr-core");
+        let home = if cfg!(windows) {
+            PathBuf::from(self.cfg.get("LOCALAPPDATA")).join("Programs\\herdr-core\\hc.exe")
+        } else {
+            self.cfg.home().join(".local/bin/herdr-core")
+        };
         executable(&override_path)
             .then_some(override_path)
             .or_else(|| find_bin(self.cfg, "hc", false))
@@ -934,12 +1023,46 @@ impl App<'_> {
     }
 }
 
+/// A program's file name without folder, and on Windows without `.exe`.
+fn program_name(path: &str) -> &str {
+    let name = Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path);
+    if cfg!(windows) {
+        let lower = name
+            .len()
+            .checked_sub(4)
+            .filter(|at| name.is_char_boundary(*at));
+        match lower {
+            Some(at) if name[at..].eq_ignore_ascii_case(".exe") => &name[..at],
+            _ => name,
+        }
+    } else {
+        name
+    }
+}
+
 /// Shells that count as "nothing running" in a pane that may be closed or replaced.
 fn is_shell(name: &str) -> bool {
+    if cfg!(windows) {
+        let name = program_name(name).to_ascii_lowercase();
+        return matches!(
+            name.as_str(),
+            "" | "powershell" | "pwsh" | "cmd" | "bash" | "sh" | "nu"
+        );
+    }
     matches!(
         name,
         "" | "zsh" | "bash" | "sh" | "fish" | "-zsh" | "-bash" | "-sh" | "-fish"
     )
+}
+
+/// Whether the foreground program is the terminal's own login shell. On Windows Herdr starts
+/// that shell with a prompt script (`powershell -NoExit -Command …`), so its arguments are not
+/// all flags; it is told by its process id instead.
+fn own_shell(info: &Value) -> bool {
+    cfg!(windows) && !info["pid"].is_null() && info["foreground"]["pid"] == info["pid"]
 }
 
 fn parse(output: &str) -> Result<Value> {
@@ -961,11 +1084,15 @@ pub fn run(
     if subcommand == "replace-bottom" && bottom != "agents" {
         return Err(Exit::new(1, format!("설정의 BOTTOM_PANE이 '{bottom}'입니다. 에이전트 관제 표로 교체하려면 agents(기본값)로 두세요.")));
     }
-    let mac = Path::new("/Applications/Herdr.app/Contents/MacOS/Herdr");
+    let mac = if cfg!(windows) {
+        PathBuf::from(cfg.get("LOCALAPPDATA")).join("Programs\\herdr-app\\herdr-app.exe")
+    } else {
+        PathBuf::from("/Applications/Herdr.app/Contents/MacOS/Herdr")
+    };
     let mut executable_name = cfg.get("HERDR_APP").to_owned();
     if executable_name.is_empty() {
         let path = find_bin(cfg, "herdr-app", false)
-            .or_else(|| executable(mac).then(|| mac.to_owned()))
+            .or_else(|| executable(&mac).then(|| mac.clone()))
             .ok_or_else(|| {
                 Exit::new(
                     1,
@@ -988,5 +1115,210 @@ pub fn run(
         "up" => app.up(),
         "restore" => app.restore(wait),
         _ => app.replace_bottom(no_focus),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn terminal(id: &str) -> Value {
+        json!({"terminal": id, "pane": format!("p-{id}"), "status": null, "app": null, "name": null, "sub_agents": []})
+    }
+
+    fn space(id: &str, machine: Option<&str>, name: &str, tabs: Value) -> Value {
+        json!({"id": id, "name": name, "folder": "/x", "machine": machine, "active": false, "tabs": tabs})
+    }
+
+    fn tab(id: &str, name: &str, terminals: &[&str]) -> Value {
+        let terminals: Vec<_> = terminals.iter().map(|id| terminal(id)).collect();
+        json!({"id": id, "name": name, "active": true, "settled": false, "terminals": terminals})
+    }
+
+    /// `herdr-app ls` on a computer connected to two other machines that both have a board.
+    fn aggregated(local_board: bool) -> Value {
+        let mut spaces = vec![space(
+            "sp3b58",
+            None,
+            "공장",
+            json!([tab("tb0748", "1", &["t3f9"])]),
+        )];
+        if local_board {
+            spaces.push(space(
+                "spLOCAL",
+                None,
+                "상황판",
+                json!([tab("tbLOCAL", "상황판", &["tLocalTop", "tLocalBottom"])]),
+            ));
+        }
+        spaces.push(space(
+            "100.125.92.27/sp704d",
+            Some("100.125.92.27"),
+            "상황판",
+            json!([tab(
+                "100.125.92.27/tb0f0d",
+                "상황판",
+                &["100.125.92.27/t1r"]
+            )]),
+        ));
+        spaces.push(space(
+            "macbookpro/sp2b96",
+            Some("macbookpro"),
+            "상황판",
+            json!([tab(
+                "macbookpro/tb0f41",
+                "상황판",
+                &["macbookpro/t37", "macbookpro/t6r"]
+            )]),
+        ));
+        json!({"spaces": spaces, "recent": []})
+    }
+
+    #[test]
+    fn spaces_skips_other_machines() {
+        let doc = aggregated(true);
+        let ids: Vec<_> = spaces(&doc)
+            .expect("spaces")
+            .into_iter()
+            .map(|space| raw(&space["id"]))
+            .collect();
+        assert_eq!(ids, ["sp3b58", "spLOCAL"]);
+        assert!(named_tab(&aggregated(false), "상황판", "상황판")
+            .expect("tab")
+            .is_none());
+        let local = aggregated(true);
+        let found = named_tab(&local, "상황판", "상황판").expect("tab");
+        assert_eq!(found.map(|tab| raw(&tab["id"])), Some("tbLOCAL".into()));
+        // An app without the machine field still counts a bare id as local; a prefixed id
+        // is remote even if the field is missing.
+        assert!(is_local(&json!({"id": "sp1"})));
+        assert!(!is_local(&json!({"id": "mac/sp1"})));
+        assert!(!is_local(&json!({"id": "sp1", "machine": "mac"})));
+    }
+
+    struct Fake {
+        dir: PathBuf,
+        cfg: Config,
+    }
+
+    impl Fake {
+        /// A stand-in `herdr-app` that answers `ls` with `doc` and logs every call.
+        fn new(name: &str, doc: &Value) -> Self {
+            let dir = std::env::temp_dir().join(format!("hsb-herdr-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("temp dir");
+            fs::write(dir.join("ls.json"), doc.to_string()).expect("ls");
+            let created = {
+                let mut doc = doc.clone();
+                doc["spaces"].as_array_mut().expect("spaces").push(space(
+                    "spNEW",
+                    None,
+                    "상황판",
+                    json!([tab("tbNEW", "상황판", &["tNew"])]),
+                ));
+                doc
+            };
+            fs::write(dir.join("created.json"), created.to_string()).expect("created");
+            let app = dir.join("herdr-app");
+            fs::write(
+                &app,
+                r#"#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_DIR/log"
+case "$1 $2" in
+  "ls ") if [ -f "$FAKE_DIR/state" ]; then cat "$FAKE_DIR/created.json"; else cat "$FAKE_DIR/ls.json"; fi ;;
+  "do space.new") : > "$FAKE_DIR/state"; echo '{"terminal":"tNew"}' ;;
+  *) echo '{}' ;;
+esac
+"#,
+            )
+            .expect("fake app");
+            fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).expect("chmod");
+            let mut cfg = Config::current();
+            for (key, value) in [
+                ("HERDR_APP", app.to_string_lossy().into_owned()),
+                (
+                    "HERDR_APP_HOME",
+                    dir.join("app").to_string_lossy().into_owned(),
+                ),
+                ("HOME", dir.to_string_lossy().into_owned()),
+                ("FAKE_DIR", dir.to_string_lossy().into_owned()),
+                ("PATH", "/usr/bin:/bin".to_owned()),
+                ("QUOTA_PROVIDERS", String::new()),
+                ("FACTORY_FEED", String::new()),
+            ] {
+                cfg.set(key, &value);
+            }
+            Self { dir, cfg }
+        }
+
+        fn run(&self, subcommand: &str, bottom: &str) -> Result {
+            run(
+                &self.cfg,
+                &self.dir.join("config"),
+                bottom,
+                "side",
+                subcommand,
+                true,
+                0,
+            )
+        }
+
+        fn log(&self) -> String {
+            fs::read_to_string(self.dir.join("log")).unwrap_or_default()
+        }
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn up_creates_a_local_board_when_only_other_machines_have_one() {
+        let fake = Fake::new("up-remote", &aggregated(false));
+        fake.run("up", "none").expect("up");
+        let log = fake.log();
+        assert!(log.contains("do space.new --name 상황판"), "{log}");
+        assert!(!log.contains("--machine"), "{log}");
+        assert!(!log.contains("agent.focus"), "{log}");
+        assert!(
+            !log.contains("macbookpro/") && !log.contains("100.125.92.27/"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn up_shows_the_local_board_not_a_remote_one() {
+        // Remote spaces first, so a first-match lookup would pick one of them.
+        let mut doc = aggregated(true);
+        doc["spaces"].as_array_mut().expect("spaces").reverse();
+        let fake = Fake::new("up-local", &doc);
+        fake.run("up", "none").expect("up");
+        let log = fake.log();
+        assert!(log.contains("do agent.focus --terminal tLocalTop"), "{log}");
+        assert!(!log.contains("space.new"), "{log}");
+    }
+
+    #[test]
+    fn replace_bottom_and_restore_ignore_remote_boards() {
+        let fake = Fake::new("remote-only", &aggregated(false));
+        let err = fake
+            .run("replace-bottom", "agents")
+            .expect_err("replace-bottom");
+        assert!(
+            err.message.contains("상황판 탭을 찾지 못했습니다"),
+            "{}",
+            err.message
+        );
+        let err = fake.run("restore", "none").expect_err("restore");
+        assert!(
+            err.message.contains("상황판 공간이 없습니다"),
+            "{}",
+            err.message
+        );
+        let log = fake.log();
+        assert!(!log.contains("do "), "{log}");
     }
 }

@@ -4,10 +4,13 @@ use crate::common::{
 };
 use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
+#[cfg(unix)]
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::io::{self, IsTerminal};
+#[cfg(unix)]
 use std::mem::MaybeUninit;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -362,6 +365,19 @@ fn normalize_feed_path(path: &Path) -> PathBuf {
     }
 }
 
+/// Windows: only `~` (this user's home) expands; `~name` stays as it is.
+#[cfg(windows)]
+fn expand_user(cfg: &Config, path: &str) -> PathBuf {
+    if path == "~" {
+        return cfg.home();
+    }
+    match path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        Some(rest) => cfg.home().join(rest),
+        None => PathBuf::from(path),
+    }
+}
+
+#[cfg(unix)]
 fn expand_user(cfg: &Config, path: &str) -> PathBuf {
     let Some(tail) = path.strip_prefix('~') else {
         return PathBuf::from(path);
@@ -404,6 +420,7 @@ fn expand_user(cfg: &Config, path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+#[cfg(unix)]
 fn append_home(home: &[u8], suffix: &str) -> PathBuf {
     let end = home
         .iter()

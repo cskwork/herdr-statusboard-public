@@ -1,4 +1,5 @@
 mod common;
+mod conf;
 mod east_asian_width;
 mod envboard;
 mod factory;
@@ -9,6 +10,7 @@ mod services;
 use common::{Config, Exit, Result};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -16,12 +18,19 @@ include!(concat!(env!("OUT_DIR"), "/examples.rs"));
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 // The inline collector inherits the sourced configuration without evaluating it again.
+// Windows cannot set a child's argv[0], so there it goes first among the arguments instead.
 const QUOTA_SECTION_ARG0: &str = "herdr-statusboard quota section";
+/// Names the config file for a board started in a pane where no environment can be set
+/// (Windows has no `/usr/bin/env`). Comes before the command: `--config <path> env`.
+const CONFIG_FLAG: &str = "--config";
+/// The example `init` copies by default. The others run bash commands Windows lacks.
+const DEFAULT_EXAMPLE: &str = if cfg!(windows) { "windows" } else { "minimal" };
 
 fn config_path(cfg: &Config) -> PathBuf {
     let xdg = cfg.home().join(".config");
     let path = Path::new(cfg.default("XDG_CONFIG_HOME", &xdg.to_string_lossy()))
-        .join("herdr-statusboard/config");
+        .join("herdr-statusboard")
+        .join("config");
     let path =
         Path::new(cfg.default("HERDR_STATUSBOARD_CONFIG", &path.to_string_lossy())).to_owned();
     if path.is_absolute() {
@@ -45,7 +54,7 @@ Usage:
   herdr-statusboard env [--once]                환경 상태판 (명령·HTTP·Jenkins·포트·구독 한도)
   herdr-statusboard factory [--once]            공장 상황판 (FACTORY_FEED 피드와 herdr-sched 예약)
   herdr-statusboard quota [--once|--json]       개인 구독 한도 (Claude Code·Codex·AGY·Kiro · 기본 30분 주기)
-  herdr-statusboard init [EXAMPLE]              예시 설정을 설정 파일로 복사한다 (기본: minimal)
+  herdr-statusboard init [EXAMPLE]              예시 설정을 설정 파일로 복사한다 (기본: {DEFAULT_EXAMPLE})
   herdr-statusboard version
 
 설정 파일: {}
@@ -55,7 +64,7 @@ Usage:
 
 fn init(path: &Path, example: &str) -> Result {
     let example = if example.is_empty() {
-        "minimal"
+        DEFAULT_EXAMPLE
     } else {
         example
     };
@@ -83,8 +92,10 @@ fn init(path: &Path, example: &str) -> Result {
     let parent = path.parent().unwrap_or_else(|| Path::new("/"));
     fs::create_dir_all(parent)
         .map_err(|err| Exit::new(1, format!("mkdir: {}: {err}", parent.display())))?;
-    let mut out = OpenOptions::new()
-        .mode(0o644)
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    options.mode(0o644);
+    let mut out = options
         .create_new(true)
         .write(true)
         .open(path)
@@ -123,7 +134,20 @@ fn restore_usage() -> Exit {
 }
 
 fn run(args: &[String]) -> Result {
-    let original = Config::current();
+    let mut original = Config::current();
+    let args = match args {
+        [flag, config, rest @ ..] if flag == CONFIG_FLAG => {
+            original.set("HERDR_STATUSBOARD_CONFIG", config);
+            rest
+        }
+        [flag] if flag == CONFIG_FLAG => {
+            return Err(Exit::new(
+                2,
+                format!("{CONFIG_FLAG} 옵션에 설정 파일 경로가 필요합니다."),
+            ))
+        }
+        _ => args,
+    };
     let path = config_path(&original);
     let mut wait = 0;
     let (cmd, flags) = args
@@ -138,7 +162,7 @@ fn run(args: &[String]) -> Result {
             println!("herdr-statusboard {VERSION}");
             return Ok(());
         }
-        "init" => return init(&path, flags.first().map_or("minimal", String::as_str)),
+        "init" => return init(&path, flags.first().map_or(DEFAULT_EXAMPLE, String::as_str)),
         "replace-bottom" => {
             if let Some(arg) = flags.iter().find(|flag| *flag != "--no-focus") {
                 return Err(Exit::new(2, format!("알 수 없는 옵션: {arg}")));
@@ -210,15 +234,45 @@ fn run(args: &[String]) -> Result {
     }
 }
 
+/// Lets the Windows console draw the boards' colours and clear the screen (ANSI sequences).
+#[cfg(windows)]
+fn enable_ansi() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(handle: u32) -> isize;
+        fn GetConsoleMode(console: isize, mode: *mut u32) -> i32;
+        fn SetConsoleMode(console: isize, mode: u32) -> i32;
+        fn SetConsoleOutputCP(page: u32) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x4;
+    const UTF8: u32 = 65001;
+    // SAFETY: plain console calls on this process's own output handle; failures change nothing.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        let mut mode = 0;
+        if GetConsoleMode(out, &mut mode) != 0 {
+            SetConsoleMode(out, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+            SetConsoleOutputCP(UTF8);
+        }
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    enable_ansi();
     let mut argv = std::env::args_os();
-    let program = argv.next();
+    #[allow(unused_mut)]
+    let mut program = argv.next();
     if program.as_deref() == Some(std::ffi::OsStr::new(quota::AGY_PTY_ARG0)) {
         std::process::exit(quota::exec_agy(argv.next().as_deref()));
     }
-    let args = argv
+    let mut args = argv
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect::<Vec<_>>();
+    if cfg!(windows) && args.first().is_some_and(|arg| arg == QUOTA_SECTION_ARG0) {
+        program = Some(args.remove(0).into());
+    }
     let outcome = if program.as_deref() == Some(std::ffi::OsStr::new(QUOTA_SECTION_ARG0)) {
         quota::run(&Config::current(), &args)
     } else {

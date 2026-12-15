@@ -143,6 +143,9 @@ pub fn discover(
     listing: Option<&[u8]>,
     local: &mut Local,
 ) -> Result<Vec<Service>, &'static str> {
+    if cfg!(windows) {
+        return Err("Windows에서는 로컬 서비스 목록을 지원하지 않습니다 (PORTS는 됩니다)");
+    }
     let listing = String::from_utf8_lossy(listing.ok_or("lsof 실행 실패")?);
     let mut sockets: BTreeMap<u32, BTreeMap<u16, &str>> = BTreeMap::new();
     for (pid, name) in pid_names(&listing) {
