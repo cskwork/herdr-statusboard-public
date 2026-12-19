@@ -486,11 +486,10 @@ fn parse_agy_usage(clean: &str, now: DateTime<FixedOffset>) -> Vec<Value> {
 
 pub(super) fn kiro(ctx: &Context, explicit: bool) -> Option<Value> {
     let path = kiro_db_path(ctx.cfg);
-    if !path.is_file()
-        && quota_bin(ctx.cfg, "kiro-cli", "KIRO_BIN")
-            .or_else(|| quota_bin(ctx.cfg, "kiro", ""))
-            .is_none()
-    {
+    let has_cli = quota_bin(ctx.cfg, "kiro-cli", "KIRO_BIN")
+        .or_else(|| quota_bin(ctx.cfg, "kiro", ""))
+        .is_some();
+    if !path.is_file() && !has_cli {
         return explicit.then(|| result("kiro", "Kiro", "missing", "none", Some("미설치"), vec![]));
     }
     let Some(credentials) = path
@@ -510,6 +509,9 @@ pub(super) fn kiro(ctx: &Context, explicit: bool) -> Option<Value> {
         });
     };
     if parse_ts(&credentials.expires).is_some_and(|expires| expires <= ctx.now) {
+        if !explicit && !has_cli && ctx.cfg.get("KIRO_DB_PATH").trim().is_empty() {
+            return None;
+        }
         return Some(kiro_auth_error());
     }
 
@@ -772,4 +774,95 @@ fn kiro_monthly(payload: &Value, now: DateTime<FixedOffset>) -> Value {
         monthly["limit"] = json!(format!("{limit:.2}").parse::<f64>().unwrap_or(limit));
     }
     monthly
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::FixedOffset;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    fn make_expired_kiro_db(path: &Path) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create db dir");
+        }
+        let conn = Connection::open(path).expect("open sqlite");
+        conn.execute(
+            "CREATE TABLE auth_kv (key TEXT PRIMARY KEY, value TEXT)",
+            [],
+        )
+        .expect("create table");
+        conn.execute(
+            "INSERT INTO auth_kv (key, value) VALUES (?1, ?2)",
+            [
+                "kirocli:odic:token",
+                r#"{"access_token":"tok","expires_at":"2020-01-01T00:00:00Z"}"#,
+            ],
+        )
+        .expect("insert token");
+    }
+
+    fn base_cfg() -> (PathBuf, Config) {
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("hsb-kiro-test-{}-{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        let mut cfg = Config::current();
+        cfg.set("HOME", &dir.to_string_lossy());
+        cfg.set("XDG_DATA_HOME", &dir.join(".local/share").to_string_lossy());
+        cfg.set("PATH", "/nonexistent");
+        cfg.set("KIRO_BIN", "");
+        cfg.set("KIRO_DB_PATH", "");
+        (dir, cfg)
+    }
+
+    fn make_ctx(cfg: &Config) -> Context<'_> {
+        let tz = FixedOffset::east_opt(9 * 3600).unwrap();
+        let now = DateTime::parse_from_rfc3339("2026-12-19T09:00:00+09:00")
+            .unwrap()
+            .with_timezone(&tz);
+        Context {
+            cfg,
+            now,
+            timeout: 5,
+            stale_min: 30,
+            show_unsupported: false,
+            account_mode: "ok",
+        }
+    }
+
+    #[test]
+    fn auto_hides_expired_kiro_when_cli_missing() {
+        let (dir, cfg) = base_cfg();
+        let db = kiro_db_path(&cfg);
+        make_expired_kiro_db(&db);
+        let ctx = make_ctx(&cfg);
+        assert!(kiro(&ctx, false).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_reports_expired_kiro_even_when_cli_missing() {
+        let (dir, cfg) = base_cfg();
+        let db = kiro_db_path(&cfg);
+        make_expired_kiro_db(&db);
+        let ctx = make_ctx(&cfg);
+        let out = kiro(&ctx, true).expect("explicit kiro result");
+        assert_eq!(out["accounts"][0]["status"], "auth_error");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn override_db_path_still_reports_expired_kiro_in_auto() {
+        let (dir, mut cfg) = base_cfg();
+        let db = dir.join("custom-kiro.sqlite3");
+        make_expired_kiro_db(&db);
+        cfg.set("KIRO_DB_PATH", &db.to_string_lossy());
+        let ctx = make_ctx(&cfg);
+        let out = kiro(&ctx, false).expect("override db result");
+        assert_eq!(out["accounts"][0]["status"], "auth_error");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

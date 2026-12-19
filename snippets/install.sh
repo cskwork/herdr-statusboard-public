@@ -20,7 +20,7 @@ import tempfile
 
 
 PROGRAM = "herdr-prompt-snippets"
-MODS = ("prompt-snippets", "tabs-snippets")
+MODS = ("prompt-snippets", "tabs-snippets", "factory-settings", "factory-decisions")
 MANIFEST = ".herdr-prompt-snippets-install.json"
 GENERATED = ("gpui-kit.d.ts", "jsconfig.json")
 SCHEDULE_LABEL = "com.cskwork.herdr-prompt-snippets"

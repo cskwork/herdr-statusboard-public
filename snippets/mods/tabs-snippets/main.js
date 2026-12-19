@@ -1,5 +1,5 @@
 // Adapted from Herdr desktop defaults/mods/tabs (Apache-2.0).
-// cskwork added the Snippets panel toggle and command. See LICENSE-APACHE.
+// cskwork added the Snippets command and the Factory panel toggle. See LICENSE-APACHE.
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, ScrollHandle } from "gpui-base";
 import { checking, spaces, panes, run, openOverlay, theme, window, shared, layout, settings, props, nextCommand } from "herdr";
@@ -42,8 +42,9 @@ export default class Tabs extends View {
       for (;;) {
         const cmd = await nextCommand();
         cx.notify();
-        if (cmd === "open-snippets" && find(find(layout(), "panel-body"), "prompt-snippets")) {
-          run("layout.select", { stack: "panel-body", child: "prompt-snippets" });
+        const child = { "open-snippets": "prompt-snippets", "open-factory": "factory-settings" }[cmd];
+        if (child && find(find(layout(), "panel-body"), child)) {
+          run("layout.select", { stack: "panel-body", child });
           run("layout.show", { id: "panel" });
         }
       }
@@ -118,7 +119,7 @@ export default class Tabs extends View {
     };
     if (props()?.toggleOnly) {
       return h_flex().size_full().items_end().pb(4)
-        .child(panelButton("prompt-snippets", "Snippets", "mods/prompt-snippets/snippets.svg"));
+        .child(panelButton("factory-settings", "공장", "mods/factory-settings/factory.svg"));
     }
     const space = spaces().find(p => p.active);
     const shown = space?.tabs ?? [];
@@ -159,8 +160,10 @@ export default class Tabs extends View {
       ? Math.max(10, (root.traffic_lights[0] + 64) / settings().zoom - (sidebar?.hidden ? 0 : sidebar?.size?.px ?? 0))
       : 10;
     const enabled = shared("workspace.panels") ?? ["files", "changes"];
-    const hasSnippets = Boolean(find(body, "prompt-snippets"));
-    const effectiveEnabled = hasSnippets ? [...enabled, "prompt-snippets"] : enabled;
+    // Snippets stays in the panel (palette: Prompt Snippets); the bar shows the Factory panel.
+    const extra = ["prompt-snippets", "factory-settings"].filter(id => find(body, id));
+    const hasFactory = extra.includes("factory-settings");
+    const effectiveEnabled = [...enabled, ...extra];
     this.syncPanel(space, panel, body, effectiveEnabled);
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
       .on_mouse_up("left", () => { this.pressed = null; })
@@ -171,7 +174,7 @@ export default class Tabs extends View {
       .child(button("tab-new", "+", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 })))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
       .when(enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
-      .when(hasSnippets, el => el.child(panelButton("prompt-snippets", "Snippets", "mods/prompt-snippets/snippets.svg")))
+      .when(hasFactory, el => el.child(panelButton("factory-settings", "공장", "mods/factory-settings/factory.svg")))
       .when(w?.buttons, el => el.child(button("minimize", w.platform === "windows" ? svg("mods/tabs-snippets/win-min.svg").size(16) : "−", () => run("window.minimize")))
         .child(button("maximize", w.platform === "windows" ? svg(`mods/tabs-snippets/${w.maximized ? "win-restore" : "win-max"}.svg`).size(16) : "□", () => run("window.maximize")))
         .child(button("close-window", w.platform === "windows" ? svg("mods/tabs-snippets/win-close.svg").size(16) : svg("mods/pane/close.svg").size(13), () => run("window.close"))));

@@ -1,7 +1,12 @@
 {
   "place": "none",
-  "title": "Tabs (with Snippets)",
+  "title": "Tabs (with Factory)",
   "palette": [
+    {
+      "title": "공장 켜기·설정",
+      "command": "tabs-snippets.open-factory",
+      "words": "factory 공장 켜기 설정 튜닝 모델 역할"
+    },
     {
       "title": "Prompt Snippets",
       "command": "tabs-snippets.open-snippets",

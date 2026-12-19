@@ -11,7 +11,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 PATCH_LAYOUT = REPO / "scripts" / "patch-layout.py"
-MODS = ("prompt-snippets", "tabs-snippets")
+MODS = ("prompt-snippets", "tabs-snippets", "factory-settings", "factory-decisions")
 LAUNCH_AGENT = "com.cskwork.herdr-prompt-snippets"
 
 
@@ -122,8 +122,9 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(tabs["content"], {"mod": tabs_mod, "props": {"example": True}})
         stack = find_block(layout, "panel-body")
         self.assertEqual(stack["active"], "files")
-        self.assertEqual([child["id"] for child in stack["children"]], ["files", "changes", "prompt-snippets"])
+        self.assertEqual([child["id"] for child in stack["children"]], ["files", "changes", "prompt-snippets", "factory-settings"])
         self.assertEqual(find_block(layout, "prompt-snippets"), block("prompt-snippets", "prompt-snippets"))
+        self.assertEqual(find_block(layout, "factory-settings"), block("factory-settings", "factory-settings"))
 
     def test_main_and_manifest_marked_layouts_are_cloned_and_restored(self):
         for name in ("main", "bundled-desktop"):

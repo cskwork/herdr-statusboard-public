@@ -1,0 +1,12 @@
+{
+  "place": "none",
+  "title": "결정",
+  "palette": [
+    {
+      "title": "공장 결정 열기",
+      "command": "pane.split",
+      "args": { "direction": "right", "mod": "factory-decisions" },
+      "words": "decision decisions 결정 공장 승인 approve board 보드"
+    }
+  ]
+}

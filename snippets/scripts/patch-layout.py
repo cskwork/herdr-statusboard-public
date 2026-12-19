@@ -16,6 +16,7 @@ from typing import Optional
 
 SHIPPED = {"main", "terminals", "win98"}
 SNIPPETS = "prompt-snippets"
+FACTORY = "factory-settings"
 TABS = "tabs"
 SNIPPETS_TABS = "tabs-snippets"
 SHEET = "snippets-sheet-tabs"
@@ -158,6 +159,13 @@ def patch(layout, record):
         record["panel_added"] = True
         record["panel_active"] = panel.get("active")
         children.append({"id": SNIPPETS, "type": "block", "content": {"mod": SNIPPETS}})
+    factory = node_by_id(layout, FACTORY)
+    if factory and (factory not in children or mod_content(factory).get("mod") != FACTORY):
+        raise LayoutError(f"Layout already uses the {FACTORY!r} node id for another purpose.")
+    if not factory:
+        record["factory_added"] = True
+        record.setdefault("panel_active", panel.get("active"))
+        children.append({"id": FACTORY, "type": "block", "content": {"mod": FACTORY}})
     if tabs_content.get("mod") == TABS:
         record["tabs_replaced"] = True
         tabs_content["mod"] = SNIPPETS_TABS
@@ -181,13 +189,15 @@ def patch(layout, record):
 
 
 def unpatch(layout, record):
-    if record.get("panel_added"):
+    for flag, ident in (("factory_added", FACTORY), ("panel_added", SNIPPETS)):
+        if not record.get(flag):
+            continue
         panel = node_by_id(layout, "panel-body")
         children = panel_children(panel)
-        snippet = node_by_id(layout, SNIPPETS)
-        if children is not None and snippet in children and mod_content(snippet).get("mod") == SNIPPETS:
+        snippet = node_by_id(layout, ident)
+        if children is not None and snippet in children and mod_content(snippet).get("mod") == ident:
             children.remove(snippet)
-            if panel.get("active") == SNIPPETS:
+            if panel.get("active") == ident:
                 child_ids = [child["id"] for child in children if isinstance(child, dict) and "id" in child]
                 previous = record.get("panel_active")
                 if previous in child_ids:
