@@ -1,0 +1,12 @@
+{
+  "place": "none",
+  "title": "에이전트 보드",
+  "palette": [
+    {
+      "title": "에이전트 보드",
+      "command": "tab.new",
+      "args": { "name": "에이전트 보드", "mod": "agent-board" },
+      "words": "agents board brief 에이전트 보드 브리핑"
+    }
+  ]
+}

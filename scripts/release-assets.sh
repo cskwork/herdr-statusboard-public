@@ -47,9 +47,15 @@ mkdir -p "$STAGE/$MAC_NAME"
 cp "$MAC_BIN" "$ROOT/README.md" "$ROOT/LICENSE" "$STAGE/$MAC_NAME/"
 tar -C "$STAGE" -czf "$OUT/$MAC_NAME.tar.gz" "$MAC_NAME"
 
-mkdir -p "$STAGE/$WIN_NAME/mods/statusboard-agents" "$STAGE/$WIN_NAME/examples"
+mkdir -p "$STAGE/$WIN_NAME/examples"
 cp "$WIN_BIN" "$ROOT/install.ps1" "$ROOT/README.md" "$ROOT/LICENSE" "$STAGE/$WIN_NAME/"
-cp "$ROOT/mods/statusboard-agents/mod.json" "$ROOT/mods/statusboard-agents/main.js" "$STAGE/$WIN_NAME/mods/statusboard-agents/"
+for mod in statusboard-agents agent-board statusboard; do
+  mkdir -p "$STAGE/$WIN_NAME/mods/$mod"
+  cp "$ROOT/mods/$mod/mod.json" "$ROOT/mods/$mod/main.js" "$STAGE/$WIN_NAME/mods/$mod/"
+  for icon in "$ROOT/mods/$mod"/*.svg; do
+    [ -f "$icon" ] && cp "$icon" "$STAGE/$WIN_NAME/mods/$mod/"
+  done
+done
 cp "$ROOT/examples/windows.conf" "$STAGE/$WIN_NAME/examples/"
 rm -f "$OUT/$WIN_NAME.zip"
 (cd "$STAGE" && zip -qrX "$OUT/$WIN_NAME.zip" "$WIN_NAME")

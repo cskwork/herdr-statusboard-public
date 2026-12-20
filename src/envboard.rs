@@ -1,15 +1,19 @@
 use crate::common::{
-    color, find_bin, install_signals, limited, local_time, pad, refresh, repaint, show,
+    color, find_bin, install_signals, iso_time, limited, local_time, pad, refresh, repaint, show,
     stop_signal, truncate, width, Config, Exit, Result,
 };
 use crate::services::{self, Service};
 use chrono::{Local, NaiveDateTime};
+use regex::Regex;
 use reqwest::blocking::Client;
 use reqwest::redirect::Policy;
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::sync::LazyLock;
 use std::thread;
 use std::time::Duration;
 
@@ -42,6 +46,15 @@ struct JenkinsJob<'a> {
     name: &'a str,
 }
 
+/// One round of checks, before it is drawn or reported.
+struct Round {
+    jenkins: bool,
+    http: Vec<Option<String>>,
+    jobs: Vec<Vec<u8>>,
+    listening: Option<Vec<u8>>,
+    local: Option<std::result::Result<Vec<Service>, &'static str>>,
+}
+
 struct Board<'a> {
     cfg: Config,
     title: &'a str,
@@ -71,9 +84,9 @@ struct Board<'a> {
 }
 
 impl Board<'_> {
-    fn draw(&mut self) -> Vec<u8> {
+    fn measure(&mut self) -> Round {
         let now = local_time().timestamp();
-        let jk = !self.jenkins.is_empty() && find_bin(&self.cfg, self.jk, false).is_some();
+        let jk = self.jenkins_installed();
         let (http, jobs, listening, local, quota) = thread::scope(|scope| {
             let cfg = &self.cfg;
             let jk_bin = self.jk;
@@ -168,7 +181,17 @@ impl Board<'_> {
         if let Some(quota) = quota {
             self.quota = Some(quota);
         }
+        Round {
+            jenkins: jk,
+            http,
+            jobs,
+            listening,
+            local,
+        }
+    }
 
+    fn draw(&mut self) -> Vec<u8> {
+        let round = self.measure();
         let mut frame = Vec::new();
         writeln!(
             frame,
@@ -187,13 +210,13 @@ impl Board<'_> {
         .expect("write frame");
         self.render_commands(&mut frame);
         if !self.ports.is_empty() {
-            self.render_ports(&mut frame, listening.as_deref().unwrap_or_default());
+            self.render_ports(&mut frame, round.listening.as_deref().unwrap_or_default());
         }
-        if let Some(local) = local {
-            self.render_services(&mut frame, &local);
+        if let Some(local) = &round.local {
+            self.render_services(&mut frame, local);
         }
-        self.render_http(&mut frame, &http);
-        self.render_jenkins(&mut frame, jk, &jobs);
+        self.render_http(&mut frame, &round.http);
+        self.render_jenkins(&mut frame, round.jenkins, &round.jobs);
         if !self.quota_providers.is_empty() {
             if let Some(quota) = &self.quota {
                 frame.extend_from_slice(quota);
@@ -204,6 +227,184 @@ impl Board<'_> {
         }
         self.frame.clone_from(&frame);
         frame
+    }
+
+    fn jenkins_installed(&self) -> bool {
+        !self.jenkins.is_empty() && find_bin(&self.cfg, self.jk, false).is_some()
+    }
+
+    /// The round as JSON for the Herdr app's statusboard mod (`env --json`).
+    fn report(&self, round: &Round) -> Value {
+        let checks: Vec<Value> = self
+            .commands
+            .iter()
+            .map(|check| {
+                let result = check.result.as_ref();
+                json!({
+                    "section": check.section,
+                    "name": check.name,
+                    "everySeconds": check.every,
+                    "ok": result.map(|result| result.code == 0),
+                    "code": result.map(|result| result.code),
+                    "line": result.map(|result| plain(&result.line)),
+                    "at": result.map(|result| result.at.clone()),
+                })
+            })
+            .collect();
+        let listening = round.listening.as_deref().unwrap_or_default();
+        let ports: Vec<Value> = self
+            .ports
+            .split([' ', '\t', '\n'])
+            .filter(|port| !port.is_empty())
+            .map(|port| json!({"port": port, "open": port_open(listening, port)}))
+            .collect();
+        let services = round.local.as_ref().map(|found| {
+            let items: Vec<Value> = found
+                .as_ref()
+                .map(|found| {
+                    found
+                        .iter()
+                        .flat_map(|service| {
+                            service.endpoints.iter().map(move |endpoint| {
+                                json!({
+                                    "port": endpoint.port,
+                                    "url": endpoint.url,
+                                    "label": endpoint.title.as_deref().unwrap_or(&service.label),
+                                    "name": service.name,
+                                    "place": service.place,
+                                })
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({
+                "title": self.services_title,
+                "error": found.as_ref().err(),
+                "items": items,
+            })
+        });
+        let http: Vec<Value> = self
+            .http
+            .iter()
+            .zip(&round.http)
+            .map(|(check, status)| {
+                json!({
+                    "group": check.group,
+                    "name": check.name,
+                    "url": check.url,
+                    "ok": status.is_none(),
+                    "error": status,
+                })
+            })
+            .collect();
+        let jenkins = (!self.jenkins.is_empty()).then(|| {
+            let installed = round.jenkins;
+            let items: Vec<Value> = self
+                .jenkins
+                .iter()
+                .zip(round.jobs.iter().map(Some).chain(std::iter::repeat(None)))
+                .map(|(job, output)| {
+                    let row = output.and_then(|output| jenkins_row(output));
+                    match row {
+                        Some(row) => {
+                            let [number, status, result, start] =
+                                fields(row.split('\n').next().unwrap_or_default());
+                            json!({
+                                "context": job.context,
+                                "name": job.name,
+                                "number": number,
+                                "status": status,
+                                "result": result,
+                                "start": start,
+                                "error": null,
+                            })
+                        }
+                        None => json!({
+                            "context": job.context,
+                            "name": job.name,
+                            "error": if installed {
+                                format!("조회 실패: {}", plain(output.map(Vec::as_slice).unwrap_or_default()).chars().take(40).collect::<String>())
+                            } else {
+                                format!("jk 명령 없음 ({})", self.jk)
+                            },
+                        }),
+                    }
+                })
+                .collect();
+            json!({"title": self.jenkins_title, "installed": installed, "items": items})
+        });
+        json!({
+            "version": 1,
+            "title": self.title,
+            "checkedAt": iso_time(local_time()),
+            "intervalSeconds": self.interval,
+            "checks": checks,
+            "ports": ports,
+            "services": services,
+            "http": {"title": self.http_title, "items": http},
+            "jenkins": jenkins,
+        })
+    }
+
+    /// `env --json` starts a new process each round. The saved last runs keep each command
+    /// check on its own interval (`COMMAND_CHECKS`) between rounds.
+    fn load_checks(&mut self, path: &Path) {
+        let Ok(Value::Object(saved)) = fs::read(path)
+            .map_err(drop)
+            .and_then(|bytes| serde_json::from_slice(&bytes).map_err(drop))
+        else {
+            return;
+        };
+        let now = local_time().timestamp();
+        for check in &mut self.commands {
+            let entry = &saved.get(&check_key(check));
+            let (Some(last_run), Some(code), Some(at), Some(line)) = (
+                entry.and_then(|entry| entry["lastRun"].as_i64()),
+                entry.and_then(|entry| entry["code"].as_i64()?.try_into().ok()),
+                entry.and_then(|entry| entry["at"].as_str()),
+                entry.and_then(|entry| entry["line"].as_str()),
+            ) else {
+                continue;
+            };
+            // A run time in the future means the clock went back; run the check again.
+            if last_run > now {
+                continue;
+            }
+            check.last_run = last_run;
+            check.result = Some(CommandResult {
+                code,
+                at: at.to_owned(),
+                line: line.as_bytes().to_vec(),
+            });
+        }
+    }
+
+    fn save_checks(&self, path: &Path) {
+        let saved: serde_json::Map<String, Value> = self
+            .commands
+            .iter()
+            .filter_map(|check| {
+                let result = check.result.as_ref()?;
+                Some((
+                    check_key(check),
+                    json!({
+                        "lastRun": check.last_run,
+                        "code": result.code,
+                        "at": result.at,
+                        "line": plain(&result.line),
+                    }),
+                ))
+            })
+            .collect();
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).ok();
+        }
+        // Two windows may run at once; a rename never leaves half a file.
+        let partial = path.with_extension(format!("json.{}", std::process::id()));
+        if fs::write(&partial, Value::Object(saved).to_string()).is_ok() {
+            fs::rename(&partial, path).ok();
+        }
     }
 
     fn section(&self, frame: &mut Vec<u8>, heading: &str) {
@@ -267,10 +468,7 @@ impl Board<'_> {
             .split([' ', '\t', '\n'])
             .filter(|port| !port.is_empty())
         {
-            let is_open = listening.split(|&byte| byte == b'\n').any(|line| {
-                line.strip_suffix(port.as_bytes())
-                    .is_some_and(|prefix| prefix.ends_with(b":"))
-            });
+            let is_open = port_open(listening, port);
             ports.push(' ');
             ports.push_str(&color(self.tty, if is_open { "32" } else { "2" }, port));
         }
@@ -492,6 +690,32 @@ fn quota_check(cfg: &Config, title: &str, timeout: u64, tty: bool, utf8: bool) -
     frame.extend(error);
     frame.push(b'\n');
     frame
+}
+
+/// Whether an `lsof -F pn` listing has a listener on `port`.
+fn port_open(listening: &[u8], port: &str) -> bool {
+    listening.split(|&byte| byte == b'\n').any(|line| {
+        line.strip_suffix(port.as_bytes())
+            .is_some_and(|prefix| prefix.ends_with(b":"))
+    })
+}
+
+/// A changed name, interval or command makes a new key, so the check runs again at once.
+fn check_key(check: &CommandCheck) -> String {
+    format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        check.section, check.name, check.every, check.command
+    )
+}
+
+static ANSI: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])").unwrap());
+
+/// Command output as text, without terminal colors.
+fn plain(bytes: &[u8]) -> String {
+    ANSI.replace_all(&String::from_utf8_lossy(bytes), "")
+        .trim()
+        .to_owned()
 }
 
 fn positive(label: &str, raw: &str) -> Result<u64> {
@@ -970,7 +1194,23 @@ pub fn run(cfg: &Config, args: &[String]) -> Result {
         tty: io::stdout().is_terminal(),
         utf8,
     };
-    if args.first().is_some_and(|arg| arg == "--once") {
+    if args.first().is_some_and(|arg| arg == "--json") {
+        // One round for the Herdr app. `quota --json` reports the quota on its own schedule.
+        install_signals(false);
+        board.quota_providers = "";
+        board.tty = false;
+        let saved = cfg.home().join(".cache/herdr-statusboard/env-checks.json");
+        board.load_checks(&saved);
+        let round = board.measure();
+        let signal = stop_signal();
+        if signal != 0 {
+            return Err(Exit::new(128 + signal, ""));
+        }
+        board.save_checks(&saved);
+        let mut out = io::stdout();
+        writeln!(out, "{}", board.report(&round)).ok();
+        Ok(())
+    } else if args.first().is_some_and(|arg| arg == "--once") {
         install_signals(false);
         let frame = board.draw();
         let signal = stop_signal();

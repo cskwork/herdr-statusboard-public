@@ -596,16 +596,29 @@ fn title(mut body: impl Read) -> Option<String> {
     let text = String::from_utf8_lossy(&bytes);
     // ASCII lowering keeps byte offsets, so positions found in `lower` index `text`.
     let lower = text.to_ascii_lowercase();
-    // The page title sits in <head>, outside any <svg>, whose <title> names an icon.
+    // The page title sits in <head>. Scripts and comments may mention the tag, and an inline
+    // <svg> holds an icon's <title>, so the scan skips each of them to its close tag.
     let head = &lower[..lower.find("</head").unwrap_or(lower.len())];
-    let open = head.match_indices("<title").map(|(at, _)| at).find(|&at| {
-        let before = &head[..at];
-        before.matches("<svg").count() <= before.matches("</svg").count()
-            && head[at + "<title".len()..]
-                .chars()
-                .next()
-                .is_some_and(|next| next == '>' || next.is_ascii_whitespace())
-    })?;
+    let mut at = 0;
+    let open = loop {
+        let next = at + head[at..].find('<')?;
+        let rest = &head[next..];
+        if let Some((tag, close)) = [("<!--", "-->"), ("<script", "</script"), ("<svg", "</svg")]
+            .into_iter()
+            .find(|(tag, _)| rest.starts_with(tag))
+        {
+            at = next + tag.len() + rest[tag.len()..].find(close)? + close.len();
+            continue;
+        }
+        if rest
+            .strip_prefix("<title")
+            .and_then(|after| after.chars().next())
+            .is_some_and(|next| next == '>' || next.is_ascii_whitespace())
+        {
+            break next;
+        }
+        at = next + 1;
+    };
     let start = open + lower[open..].find('>')? + 1;
     let end = start + lower[start..].find("</title")?;
     let title = decode_entities(&text[start..end]);
@@ -637,4 +650,26 @@ fn decode_entities(text: &str) -> String {
                 .map_or_else(|| caps[0].to_owned(), String::from)
         })
         .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn title_skips_scripts_comments_and_icons() {
+        let page = "<html><head><script>// set before the <title> below parses\n</script>\
+                    <!-- the <title> is stamped --><svg><title>icon</title></svg>\
+                    <title>T3 Code (Beta)</title></head><body><title>late</title>";
+        assert_eq!(
+            super::title(page.as_bytes()).as_deref(),
+            Some("T3 Code (Beta)")
+        );
+        assert_eq!(
+            super::title("<head><title>Plain</title>".as_bytes()).as_deref(),
+            Some("Plain")
+        );
+        let written = "<head><script>document.write('<script src=x></'+'script>')</script>\
+                       <title>After</title></head>";
+        assert_eq!(super::title(written.as_bytes()).as_deref(), Some("After"));
+        assert_eq!(super::title("<head><svg><title>icon".as_bytes()), None);
+    }
 }

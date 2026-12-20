@@ -1,5 +1,5 @@
 use crate::common::{
-    executable, exit_code, find_bin, in_cwd, items, limited, Config, Exit, Result,
+    executable, exit_code, find_bin, find_hc, in_cwd, items, limited, Config, Exit, Result,
 };
 use serde_json::{json, Value};
 use std::fs::{self, File, OpenOptions};
@@ -91,50 +91,83 @@ fn named_tab<'a>(doc: &'a Value, name: &str, tab: &str) -> Result<Option<&'a Val
     Ok(matched)
 }
 
+/// The files of one mod in `mods/<name>/`, built into the binary: `mod.json`, `main.js` and
+/// any extra files named after the mod (icons).
+macro_rules! mod_files {
+    ($name:literal $(, $extra:literal)*) => {
+        &[
+            (
+                "mod.json",
+                include_bytes!(concat!("../mods/", $name, "/mod.json")).as_slice(),
+            ),
+            (
+                "main.js",
+                include_bytes!(concat!("../mods/", $name, "/main.js")).as_slice(),
+            ),
+            $((
+                $extra,
+                include_bytes!(concat!("../mods/", $name, "/", $extra)).as_slice(),
+            ),)*
+        ]
+    };
+}
+
+type ModFiles = &'static [(&'static str, &'static [u8])];
+
+/// The bottom panel, which `up` needs, the optional agent board that `herdr-statusboard brief`
+/// feeds, and the optional statusboard window that `env --json` feeds: (name, required, files).
+const MODS: [(&str, bool, ModFiles); 3] = [
+    ("statusboard-agents", true, mod_files!("statusboard-agents")),
+    ("agent-board", false, mod_files!("agent-board")),
+    (
+        "statusboard",
+        false,
+        mod_files!("statusboard", "statusboard.svg"),
+    ),
+];
+
 fn sync_mod(cfg: &Config) -> Result {
     let default = cfg.home().join(".config/herdr-app");
     let root = in_cwd(
         cfg,
         Path::new(cfg.default("HERDR_APP_HOME", &default.to_string_lossy())),
     );
-    let dest = root.join("mods/statusboard-agents");
-    let marker = dest.join(".herdr-statusboard-managed");
-    if dest.is_symlink() || (dest.exists() && !marker.is_file()) {
-        return Err(Exit::new(
-            1,
-            format!(
-                "관리 대상이 아닌 패널 경로가 이미 있습니다: {} (직접 확인 후 옮기세요)",
-                dest.display()
-            ),
-        ));
-    }
-    fs::create_dir_all(&dest)
-        .map_err(|err| Exit::new(1, format!("mkdir: {}: {err}", dest.display())))?;
-    for (name, content) in [
-        (
-            "mod.json",
-            include_bytes!("../mods/statusboard-agents/mod.json").as_slice(),
-        ),
-        (
-            "main.js",
-            include_bytes!("../mods/statusboard-agents/main.js").as_slice(),
-        ),
-    ] {
-        let path = dest.join(name);
-        if !fs::read(&path).is_ok_and(|existing| existing == content) {
-            let mut options = OpenOptions::new();
-            #[cfg(unix)]
-            options.mode(0o644);
-            options
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .open(&path)
-                .and_then(|mut file| file.write_all(content))
-                .map_err(|err| Exit::new(1, format!("cp: {}: {err}", path.display())))?;
+    for (name, required, files) in MODS {
+        let dest = root.join("mods").join(name);
+        let marker = dest.join(".herdr-statusboard-managed");
+        if dest.is_symlink() || (dest.exists() && !marker.is_file()) {
+            // An optional mod leaves someone else's folder of that name as it is.
+            if !required {
+                continue;
+            }
+            return Err(Exit::new(
+                1,
+                format!(
+                    "관리 대상이 아닌 패널 경로가 이미 있습니다: {} (직접 확인 후 옮기세요)",
+                    dest.display()
+                ),
+            ));
         }
+        fs::create_dir_all(&dest)
+            .map_err(|err| Exit::new(1, format!("mkdir: {}: {err}", dest.display())))?;
+        for &(file, content) in files {
+            let path = dest.join(file);
+            if !fs::read(&path).is_ok_and(|existing| existing == content) {
+                let mut options = OpenOptions::new();
+                #[cfg(unix)]
+                options.mode(0o644);
+                options
+                    .create(true)
+                    .truncate(true)
+                    .write(true)
+                    .open(&path)
+                    .and_then(|mut file| file.write_all(content))
+                    .map_err(|err| Exit::new(1, format!("cp: {}: {err}", path.display())))?;
+            }
+        }
+        File::create(&marker)
+            .map_err(|err| Exit::new(1, format!("{}: {err}", marker.display())))?;
     }
-    File::create(&marker).map_err(|err| Exit::new(1, format!("{}: {err}", marker.display())))?;
     Ok(())
 }
 
@@ -554,7 +587,7 @@ impl App<'_> {
         tab: &Value,
         deadline: std::time::Instant,
     ) -> Result<Option<Vec<&'static str>>> {
-        let hc = self.find_hc().ok_or_else(|| {
+        let hc = find_hc(self.cfg).ok_or_else(|| {
             Exit::new(
                 1,
                 "herdr-core(hc)를 찾지 못해 상황판 칸 상태를 확인할 수 없습니다.",
@@ -920,7 +953,7 @@ impl App<'_> {
             return Err(Exit::new(1, "하단 칸 pane을 찾지 못했습니다."));
         }
 
-        let hc = self.find_hc().ok_or_else(|| Exit::new(1, format!("herdr-core(hc)를 찾지 못해 하단 터미널({bottom}) 상태를 확인할 수 없어 닫지 않았습니다.")))?;
+        let hc = find_hc(self.cfg).ok_or_else(|| Exit::new(1, format!("herdr-core(hc)를 찾지 못해 하단 터미널({bottom}) 상태를 확인할 수 없어 닫지 않았습니다.")))?;
         let info = self
             .cfg
             .command(&hc.to_string_lossy())
@@ -1006,20 +1039,6 @@ impl App<'_> {
             self.name, self.tab
         );
         Ok(())
-    }
-
-    fn find_hc(&self) -> Option<PathBuf> {
-        let override_path = in_cwd(self.cfg, Path::new(self.cfg.get("HERDR_CORE")));
-        let home = if cfg!(windows) {
-            PathBuf::from(self.cfg.get("LOCALAPPDATA")).join("Programs\\herdr-core\\hc.exe")
-        } else {
-            self.cfg.home().join(".local/bin/herdr-core")
-        };
-        executable(&override_path)
-            .then_some(override_path)
-            .or_else(|| find_bin(self.cfg, "hc", false))
-            .or_else(|| find_bin(self.cfg, "herdr-core", false))
-            .or_else(|| executable(&home).then_some(home))
     }
 }
 
@@ -1287,6 +1306,20 @@ esac
             !log.contains("macbookpro/") && !log.contains("100.125.92.27/"),
             "{log}"
         );
+    }
+
+    #[test]
+    fn up_installs_the_statusboard_icon_with_its_mod() {
+        let fake = Fake::new("up-icon", &aggregated(false));
+        fake.run("up", "agents").expect("up");
+        let mods = fake.dir.join("app/mods/statusboard");
+        let icon = fs::read(mods.join("statusboard.svg")).expect("icon");
+        assert_eq!(icon, include_bytes!("../mods/statusboard/statusboard.svg"));
+        assert!(mods.join("main.js").is_file() && mods.join("mod.json").is_file());
+        assert!(!fake
+            .dir
+            .join("app/mods/agent-board/statusboard.svg")
+            .exists());
     }
 
     #[test]

@@ -1,3 +1,4 @@
+mod brief;
 mod common;
 mod conf;
 mod east_asian_width;
@@ -51,10 +52,11 @@ Usage:
   herdr-statusboard up                          Herdr에 상황판 공간을 만든다 (이미 있으면 보여 주기만 한다)
   herdr-statusboard replace-bottom [--no-focus] 이미 열려 있는 상황판의 하단 셸 칸을 에이전트 관제 표로 교체한다
   herdr-statusboard restore [--wait 초]         재부팅 등으로 꺼진 상황판 칸을 다시 켠다 (--wait: 앱이 뜰 때까지 기다림)
-  herdr-statusboard env [--once]                환경 상태판 (명령·HTTP·Jenkins·포트·구독 한도)
+  herdr-statusboard env [--once|--json]         환경 상태판 (명령·HTTP·Jenkins·포트·구독 한도 · --json: 상황판 창용 한 번 점검)
   herdr-statusboard factory [--once]            공장 상황판 (FACTORY_FEED 피드와 herdr-sched 예약)
   herdr-statusboard quota [--once|--json]       개인 구독 한도 (Claude Code·Codex·AGY·Kiro · 기본 30분 주기)
   herdr-statusboard init [EXAMPLE]              예시 설정을 설정 파일로 복사한다 (기본: {DEFAULT_EXAMPLE})
+  herdr-statusboard brief hook|scan             에이전트 보드의 브리핑을 Herdr 라벨로 남긴다 (hook: Claude Code·Codex hook, scan: 실행 중인 Claude Code)
   herdr-statusboard version
 
 설정 파일: {}
@@ -163,6 +165,8 @@ fn run(args: &[String]) -> Result {
             return Ok(());
         }
         "init" => return init(&path, flags.first().map_or(DEFAULT_EXAMPLE, String::as_str)),
+        // Runs as an agent hook: needs no config file.
+        "brief" => return brief::run(&original, flags),
         "replace-bottom" => {
             if let Some(arg) = flags.iter().find(|flag| *flag != "--no-focus") {
                 return Err(Exit::new(2, format!("알 수 없는 옵션: {arg}")));

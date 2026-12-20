@@ -1,0 +1,21 @@
+{
+  "place": "none",
+  "title": "상황판",
+  "overlay": { "kind": "window", "key": "statusboard", "keep": true, "width": 480, "height": 0.85 },
+  "palette": [
+    {
+      "title": "상황판",
+      "command": "mod.open",
+      "args": { "name": "statusboard" },
+      "group": "상황판",
+      "words": "statusboard status board env quota 상태판 한도 서비스 포트 점검 헬스"
+    },
+    {
+      "title": "상황판 탭으로 열기",
+      "command": "tab.new",
+      "args": { "name": "상황판", "mod": "statusboard" },
+      "group": "상황판",
+      "words": "statusboard status board tab 상태판 탭"
+    }
+  ]
+}

@@ -277,6 +277,21 @@ pub fn in_cwd(cfg: &Config, path: &Path) -> PathBuf {
     }
 }
 
+/// herdr-core's `hc`: HERDR_CORE, then PATH, then the installer's default location.
+pub fn find_hc(cfg: &Config) -> Option<PathBuf> {
+    let override_path = in_cwd(cfg, Path::new(cfg.get("HERDR_CORE")));
+    let home = if cfg!(windows) {
+        PathBuf::from(cfg.get("LOCALAPPDATA")).join("Programs\\herdr-core\\hc.exe")
+    } else {
+        cfg.home().join(".local/bin/herdr-core")
+    };
+    executable(&override_path)
+        .then_some(override_path)
+        .or_else(|| find_bin(cfg, "hc", false))
+        .or_else(|| find_bin(cfg, "herdr-core", false))
+        .or_else(|| executable(&home).then_some(home))
+}
+
 pub fn augmented_path(cfg: &Config) -> OsString {
     let path = cfg
         .lookup("PATH")

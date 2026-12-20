@@ -1,5 +1,5 @@
 ﻿# herdr-statusboard 설치 (Windows): 실행 파일을 %USERPROFILE%\.local\bin에 복사하고
-# 하단 에이전트 관제 패널(mods\statusboard-agents)을 Herdr 앱 폴더에 복사한다. install.sh와 같은 일을 한다.
+# 하단 에이전트 관제 패널(mods\statusboard-agents), 에이전트 보드(mods\agent-board), 상황판 창(mods\statusboard)을 Herdr 앱 폴더에 복사한다. install.sh와 같은 일을 한다.
 #   powershell -ExecutionPolicy Bypass -File install.ps1              설치·업데이트
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall   실행 파일과 관리 중인 패널을 지운다 (설정 파일은 남긴다)
 #   $env:PREFIX = 'D:\tools'                                          D:\tools\bin에 설치
@@ -14,9 +14,8 @@ $BinDir = if ($env:PREFIX) { Join-Path $env:PREFIX 'bin' } else { Join-Path $env
 $Exe = Join-Path $BinDir 'herdr-statusboard.exe'
 $OldCmd = Join-Path $BinDir 'herdr-statusboard.cmd'
 $HerdrHome = if ($env:HERDR_APP_HOME) { $env:HERDR_APP_HOME } else { Join-Path $env:USERPROFILE '.config\herdr-app' }
-$ModSrc = Join-Path $Root 'mods\statusboard-agents'
-$ModDst = Join-Path $HerdrHome 'mods\statusboard-agents'
-$Marker = Join-Path $ModDst '.herdr-statusboard-managed'
+$Mods = @('statusboard-agents', 'agent-board', 'statusboard')
+$MarkerName = '.herdr-statusboard-managed'
 
 function Fail([string]$Message) {
   [Console]::Error.WriteLine($Message)
@@ -54,9 +53,12 @@ if ($Uninstall) {
     }
   }
   else { Write-Output "실행 파일이 없습니다: $Exe" }
-  if ((Test-Path -LiteralPath $ModDst) -and -not (Test-Link $ModDst) -and (Test-Path -LiteralPath $Marker)) {
-    Remove-Item -LiteralPath $ModDst -Recurse -Force
-    Write-Output "지웠습니다: $ModDst"
+  foreach ($mod in $Mods) {
+    $ModDst = Join-Path $HerdrHome "mods\$mod"
+    if ((Test-Path -LiteralPath $ModDst) -and -not (Test-Link $ModDst) -and (Test-Path -LiteralPath (Join-Path $ModDst $MarkerName))) {
+      Remove-Item -LiteralPath $ModDst -Recurse -Force
+      Write-Output "지웠습니다: $ModDst"
+    }
   }
   exit 0
 }
@@ -78,8 +80,12 @@ if (-not $Source) {
   $Source = $candidates[1]
 }
 
-if ((Test-Path -LiteralPath $ModSrc) -and ((Test-Link $ModDst) -or ((Test-Path -LiteralPath $ModDst) -and -not (Test-Path -LiteralPath $Marker)))) {
-  Fail "관리 대상이 아닌 패널 경로가 이미 있습니다: $ModDst (직접 확인 후 옮기세요)"
+foreach ($mod in $Mods) {
+  $ModSrc = Join-Path $Root "mods\$mod"
+  $ModDst = Join-Path $HerdrHome "mods\$mod"
+  if ((Test-Path -LiteralPath $ModSrc) -and ((Test-Link $ModDst) -or ((Test-Path -LiteralPath $ModDst) -and -not (Test-Path -LiteralPath (Join-Path $ModDst $MarkerName))))) {
+    Fail "관리 대상이 아닌 패널 경로가 이미 있습니다: $ModDst (직접 확인 후 옮기세요)"
+  }
 }
 
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
@@ -91,11 +97,15 @@ Copy-Item -LiteralPath $Source -Destination $Exe
 Remove-Item -LiteralPath "$Exe.old" -Force -ErrorAction SilentlyContinue
 Write-Output "설치했습니다: $Exe ($(& $Exe version))"
 
-if (Test-Path -LiteralPath $ModSrc) {
+foreach ($mod in $Mods) {
+  $ModSrc = Join-Path $Root "mods\$mod"
+  $ModDst = Join-Path $HerdrHome "mods\$mod"
+  if (-not (Test-Path -LiteralPath $ModSrc)) { continue }
   New-Item -ItemType Directory -Force -Path $ModDst | Out-Null
   Copy-Item -LiteralPath (Join-Path $ModSrc 'mod.json') -Destination (Join-Path $ModDst 'mod.json') -Force
   Copy-Item -LiteralPath (Join-Path $ModSrc 'main.js') -Destination (Join-Path $ModDst 'main.js') -Force
-  New-Item -ItemType File -Force -Path $Marker | Out-Null
+  Get-ChildItem -LiteralPath $ModSrc -Filter '*.svg' -File | Copy-Item -Destination $ModDst -Force
+  New-Item -ItemType File -Force -Path (Join-Path $ModDst $MarkerName) | Out-Null
   Write-Output "설치했습니다: $ModDst"
 }
 
