@@ -1,0 +1,13 @@
+factory-inbox (결정 목록)
+
+main.js and data.js are adapted from the Issues panel of Herdr Power Tools
+(https://github.com/stefanoginella/herdr-powertools, packages/issues/mods/issues/,
+commit f965a2f7d70c8811ca44696e62c6828a15c8466c). The test stand-ins in panel.test.mjs are
+adapted from docs/tests/issues-host.mjs of the same commit. Herdr Power Tools carries this notice:
+
+  Herdr Power Tools
+  Copyright 2026 Stefano Ginella
+
+It is licensed under the Apache License, Version 2.0 (LICENSE-herdr-powertools).
+cskwork modified it: the GitHub and git reading was removed, and the list shows
+and sends the factory board's decisions.

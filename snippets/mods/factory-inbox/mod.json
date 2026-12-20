@@ -1,0 +1,13 @@
+{
+  "place": "none",
+  "title": "결정",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "결정 목록: 새로 고침",
+      "command": "factory-inbox.refresh",
+      "group": "결정",
+      "words": "decision decisions inbox refresh 결정 공장 새로고침 승인"
+    }
+  ]
+}

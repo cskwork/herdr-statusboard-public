@@ -11,7 +11,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[1]
 PATCH_LAYOUT = REPO / "scripts" / "patch-layout.py"
-MODS = ("prompt-snippets", "tabs-snippets", "factory-settings", "factory-decisions")
+MODS = ("prompt-snippets", "tabs-snippets", "factory-settings", "factory-decisions", "factory-inbox")
 LAUNCH_AGENT = "com.cskwork.herdr-prompt-snippets"
 
 
