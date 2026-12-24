@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>설정 만들기 · Herdr Statusboard</title>
+<meta name="description" content="점검할 명령, 주소, 포트와 구독 한도를 고르면 herdr-statusboard 설정 파일을 만들어 줍니다. 설정 항목 전체도 찾아볼 수 있습니다.">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#e8eae4">
+<link rel="canonical" href="https://cskwork.github.io/herdr-statusboard-public/config.html">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://cskwork.github.io/herdr-statusboard-public/config.html">
+<meta property="og:title" content="설정 만들기 · Herdr Statusboard">
+<meta property="og:description" content="점검할 명령, 주소, 포트와 구독 한도를 고르면 herdr-statusboard 설정 파일을 만들어 줍니다. 설정 항목 전체도 찾아볼 수 있습니다.">
+<meta property="og:image" content="https://cskwork.github.io/herdr-statusboard-public/assets/share.png">
+<meta property="og:locale" content="ko_KR">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css?v=0.14.0">
+<noscript><style>.copy { display: none; }</style></noscript>
+</head>
+<body>
+<a class="skip" href="#main">본문으로 건너뛰기</a>
+
+<header class="masthead">
+  <a class="wordmark" href="./" aria-label="Herdr Statusboard 처음으로">
+    <svg class="wordmark__mark" viewBox="0 0 20 20" aria-hidden="true"><rect x="1" y="1" width="18" height="18" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M1 8.5h18M7.5 8.5V19" stroke="currentColor" stroke-width="1.6"/><rect x="10" y="11.5" width="6" height="2" rx="1" fill="currentColor"/></svg>
+    herdr-statusboard
+  </a>
+  <nav class="masthead__nav" aria-label="주요 메뉴">
+    <a href="index.html#install">설치</a>
+    <a href="config.html" aria-current="page">설정 만들기</a>
+    <a href="guide.html">사용 안내</a>
+    <a href="releases.html">변경 기록</a>
+    <a href="https://github.com/cskwork/herdr-statusboard-public">GitHub</a>
+  </nav>
+  <a class="masthead__release" href="https://github.com/cskwork/herdr-statusboard-public/releases/tag/v0.14.0" aria-label="최신 릴리스 v0.14.0">v0.14.0</a>
+</header>
+
+<main id="main" class="page">
+  <div class="page__head">
+    <h1>설정 파일 만들기</h1>
+    <p class="page__lead">확인하고 싶은 것을 고르면 설정 파일이 바로 만들어집니다. 적은 내용은 이 브라우저에만 저장되고, 서버로 보내지 않습니다.</p>
+  </div>
+
+  <noscript><div class="keys"><p class="notice">설정을 만들려면 JavaScript가 필요합니다. 아래 표와 <a href="https://github.com/cskwork/herdr-statusboard-public/blob/main/examples/minimal.conf">예시 설정 파일</a>을 보고 직접 적을 수도 있습니다.</p></div></noscript>
+
+  <div class="builder" id="builder" hidden>
+    <form id="form" novalidate autocomplete="off">
+      <fieldset class="part">
+        <h2>컴퓨터와 상황판 공간</h2>
+        <div class="field" role="group" aria-labelledby="label-os">
+          <span class="sr" id="label-os">운영체제</span>
+          <div class="picks">
+            <label class="pick"><input type="radio" name="os" value="mac"> macOS</label>
+            <label class="pick"><input type="radio" name="os" value="windows"> Windows</label>
+          </div>
+        </div>
+        <div class="fields">
+          <div class="field"><label for="f-space">공간 이름</label><input id="f-space" name="space" data-path="space"><p class="problem" data-problem="space"></p><small>Herdr 왼쪽 목록에 보이는 이름입니다.</small></div>
+          <div class="field"><label for="f-interval">화면 갱신 주기(초)</label><input id="f-interval" name="interval" data-path="interval" inputmode="numeric"><p class="problem" data-problem="interval"></p><small>환경 상태판을 다시 그리는 간격입니다.</small></div>
+        </div>
+        <div class="field" role="group" aria-labelledby="label-bottom">
+          <h3 id="label-bottom">아래쪽 칸</h3>
+          <div class="picks">
+            <label class="pick"><input type="radio" name="bottom" value="agents"> 에이전트 관제 표</label>
+            <label class="pick"><input type="radio" name="bottom" value="shell"> 빈 셸</label>
+            <label class="pick"><input type="radio" name="bottom" value="none"> 나누지 않음</label>
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset class="part">
+        <h2>명령 점검</h2>
+        <p class="part__note">명령이 0으로 끝나면 초록, 그 밖의 값으로 끝나면 빨강입니다. 마지막으로 출력한 줄이 화면에 나옵니다.</p>
+        <ul class="rows" id="list-commands"></ul>
+        <p class="problem" data-problem="commands"></p>
+        <div class="adders" id="add-commands"></div>
+      </fieldset>
+
+      <fieldset class="part">
+        <h2>HTTP 점검</h2>
+        <p class="part__note">응답이 200이고 본문에 기대 문자열이 있으면 초록입니다. 문자열을 비우면 200인지만 확인합니다.</p>
+        <ul class="rows" id="list-http"></ul>
+        <div class="adders" id="add-http"></div>
+      </fieldset>
+
+      <fieldset class="part">
+        <h2>포트와 로컬 서비스</h2>
+        <div class="fields">
+          <div class="field"><label for="f-ports">확인할 포트</label><input id="f-ports" class="is-mono" name="ports" data-path="ports" inputmode="text"><p class="problem" data-problem="ports"></p><small>공백으로 나눠 적습니다. 열린 포트가 초록으로 나옵니다.</small></div>
+        </div>
+        <div class="field" data-os="mac">
+          <div class="picks"><label class="pick"><input type="checkbox" name="localServices"> 켜져 있는 로컬 서비스 찾기</label></div>
+          <small>대기 중인 포트마다 주소와 서비스 이름을 보여 줍니다. 제목을 읽으려고 새로 보인 포트에 <code>GET /</code> 요청을 보냅니다.</small>
+        </div>
+        <p class="part__note" data-os="windows">로컬 서비스 찾기는 macOS에서만 됩니다.</p>
+      </fieldset>
+
+      <fieldset class="part">
+        <h2>구독 한도</h2>
+        <div class="field" role="group" aria-labelledby="label-quota">
+          <span class="sr" id="label-quota">한도를 볼 도구</span>
+          <div class="picks">
+            <label class="pick"><input type="radio" name="quota" value="auto"> 설치된 도구 모두</label>
+            <label class="pick"><input type="radio" name="quota" value="pick"> 직접 고르기</label>
+            <label class="pick"><input type="radio" name="quota" value="off"> 숨기기</label>
+          </div>
+        </div>
+        <div class="field" id="provider-picks" role="group" aria-labelledby="label-providers">
+          <h3 id="label-providers">보여 줄 도구</h3>
+          <div class="picks">
+            <label class="pick"><input type="checkbox" name="providers" value="claude" data-path="providers"> Claude Code</label>
+            <label class="pick"><input type="checkbox" name="providers" value="codex"> Codex</label>
+            <label class="pick"><input type="checkbox" name="providers" value="agy"> AGY</label>
+            <label class="pick"><input type="checkbox" name="providers" value="kiro"> Kiro</label>
+          </div>
+          <p class="problem" data-problem="providers"></p>
+          <small data-os="windows">AGY 한도는 Windows에서 읽지 못합니다.</small>
+        </div>
+        <div id="quota-options">
+          <div class="field" role="group" aria-labelledby="label-quota-pane">
+            <h3 id="label-quota-pane">보여 줄 자리</h3>
+            <div class="picks">
+              <label class="pick"><input type="radio" name="quotaPane" value="side"> 오른쪽 별도 칸</label>
+              <label class="pick"><input type="radio" name="quotaPane" value="inline"> 환경 상태판 안</label>
+            </div>
+          </div>
+          <div class="field" role="group" aria-labelledby="label-metric">
+            <h3 id="label-metric">표시할 숫자</h3>
+            <div class="picks">
+              <label class="pick"><input type="radio" name="metric" value="used"> 사용률</label>
+              <label class="pick"><input type="radio" name="metric" value="remaining"> 남은 한도</label>
+            </div>
+          </div>
+          <div class="field" role="group" aria-labelledby="label-accounts">
+            <h3 id="label-accounts">보여 줄 계정</h3>
+            <div class="picks">
+              <label class="pick"><input type="radio" name="accounts" value="ok"> 정상 계정</label>
+              <label class="pick"><input type="radio" name="accounts" value="active"> 활성 계정만</label>
+              <label class="pick"><input type="radio" name="accounts" value="all"> 오류 계정까지</label>
+            </div>
+          </div>
+          <div class="fields">
+            <div class="field"><label for="f-quota">한도 갱신 주기(분)</label><input id="f-quota" name="quotaMinutes" data-path="quotaMinutes" inputmode="numeric"><p class="problem" data-problem="quotaMinutes"></p></div>
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset class="part">
+        <h2>고급 설정</h2>
+        <p class="part__note">Jenkins와 자동화 보드를 쓰지 않으면 비워 두세요.</p>
+        <h3>Jenkins 잡</h3>
+        <p class="part__note"><code>jk</code> CLI로 최근 실행 한 건을 읽습니다. 성공은 초록, 진행 중은 노랑입니다.</p>
+        <ul class="rows" id="list-jenkins"></ul>
+        <div class="adders" id="add-jenkins"></div>
+        <h3>공장 상황판</h3>
+        <div class="fields">
+          <div class="field"><label for="f-feed">피드 JSON 경로</label><input id="f-feed" class="is-mono" name="factoryFeed" data-path="factoryFeed" placeholder="~/…/feed.json"><p class="problem" data-problem="factoryFeed"></p><small>sdlc 보드 피드 v1 파일입니다. 적으면 공장 상황판이 메인 창이 됩니다.</small></div>
+          <div class="field"><label for="f-sched">herdr-sched 경로</label><input id="f-sched" class="is-mono" name="schedCmd" data-path="schedCmd" placeholder="~/.local/bin/herdr-sched"><p class="problem" data-problem="schedCmd"></p><small>실패하거나 멈춘 예약을 공장 상황판에 보여 줍니다.</small></div>
+        </div>
+        <h3>처음 창 크기</h3>
+        <div class="fields">
+          <div class="field"><label for="f-top">위쪽을 키울 픽셀</label><input id="f-top" name="topPx" data-path="topPx" inputmode="numeric"><p class="problem" data-problem="topPx"></p></div>
+          <div class="field"><label for="f-main">메인 창을 넓힐 픽셀</label><input id="f-main" name="mainPx" data-path="mainPx" inputmode="numeric"><p class="problem" data-problem="mainPx"></p></div>
+        </div>
+        <p class="part__note">Herdr에서 구분선을 끌어 조정할 수도 있습니다.</p>
+      </fieldset>
+    </form>
+
+    <section class="result" id="result" aria-labelledby="result-title">
+      <div class="preview">
+        <div class="preview__head">
+          <h2 id="result-title">완성된 설정</h2>
+          <span id="result-count"></span>
+        </div>
+        <div class="map" id="map" role="img"></div>
+        <pre class="preview__text" id="config-text" tabindex="0" aria-label="설정 파일 내용"></pre>
+        <div class="preview__foot">
+          <ul class="preview__fix" id="fix-list"></ul>
+          <div class="preview__acts">
+            <button type="button" class="chip chip--go" id="download">파일로 저장</button>
+            <button type="button" class="chip" id="copy">내용 복사</button>
+            <button type="button" class="chip" id="reset">처음 상태로</button>
+          </div>
+          <p class="preview__status" id="builder-status" role="status"></p>
+        </div>
+      </div>
+    </section>
+
+    <div class="dock" id="dock"><span id="dock-text"></span><a class="btn btn--signal" href="#result">완성된 설정 보기</a></div>
+  </div>
+
+  <section class="steps" id="apply" aria-labelledby="apply-title">
+    <div>
+      <h2 id="apply-title">저장한 파일 적용하기</h2>
+      <p>'파일로 저장'을 누르면 다운로드 폴더에 <code>herdr-statusboard.conf</code>가 생깁니다. 터미널 명령은 쓰던 설정을 <code>config.bak</code>으로 복사한 뒤 새 파일로 바꿉니다.</p>
+      <p>마지막 줄은 공간을 만들지 않고 점검 결과를 한 번 보여 줍니다. 점검 명령은 이 컴퓨터에서 실제로 실행되니, 내용을 확인한 뒤 실행하세요.</p>
+    </div>
+    <div>
+      <div class="cmd" data-os="mac">
+        <div class="cmd__head"><h3 id="apply-mac-title">macOS 터미널</h3><button type="button" class="copy" data-copy="apply-mac" aria-describedby="apply-mac-title">명령 복사</button></div>
+        <pre class="cmd__body" id="apply-mac" tabindex="0" aria-labelledby="apply-mac-title"><code>mkdir -p ~/.config/herdr-statusboard
+[ -f ~/.config/herdr-statusboard/config ] &amp;&amp; cp ~/.config/herdr-statusboard/config ~/.config/herdr-statusboard/config.bak
+mv ~/Downloads/herdr-statusboard.conf ~/.config/herdr-statusboard/config
+herdr-statusboard env --once</code></pre>
+        <p class="cmd__status" data-status-for="apply-mac" role="status"></p>
+      </div>
+      <div class="cmd" data-os="windows">
+        <div class="cmd__head"><h3 id="apply-windows-title">Windows PowerShell</h3><button type="button" class="copy" data-copy="apply-windows" aria-describedby="apply-windows-title">명령 복사</button></div>
+        <pre class="cmd__body" id="apply-windows" tabindex="0" aria-labelledby="apply-windows-title"><code>$dir = "$env:USERPROFILE\.config\herdr-statusboard"
+New-Item -ItemType Directory -Force $dir | Out-Null
+if (Test-Path "$dir\config") { Copy-Item "$dir\config" "$dir\config.bak" }
+Move-Item "$env:USERPROFILE\Downloads\herdr-statusboard.conf" "$dir\config" -Force
+herdr-statusboard env --once</code></pre>
+        <p class="cmd__status" data-status-for="apply-windows" role="status"></p>
+      </div>
+      <p>결과가 맞으면 <code>herdr-statusboard up</code>으로 공간을 만듭니다. 상황판이 이미 켜져 있으면 그 공간을 닫고 실행해야 새 설정을 읽습니다.</p>
+    </div>
+  </section>
+
+  <section class="keys" id="keys" aria-labelledby="keys-title">
+    <div class="keys__head">
+      <div>
+        <h2 id="keys-title">설정 항목 찾기</h2>
+        <p>v0.14.0이 읽는 항목입니다. 위에서 만들 수 없는 항목은 저장한 파일에 <code>이름="값"</code> 한 줄로 더하세요.</p>
+      </div>
+      <label class="keys__find" id="keys-find" hidden>이름이나 설명으로 찾기<input type="search" id="keys-query" placeholder="예: 포트, QUOTA, 시간 초과"></label>
+    </div>
+    <p class="keys__count" id="keys-count" role="status"></p>
+
+    <section data-key-group>
+      <h3>공간과 창</h3>
+      <table class="table table--keys">
+        <thead><tr><th scope="col">항목</th><th scope="col">값(기본값)</th><th scope="col">하는 일</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>SPACE_NAME</code></th><td><code>상황판</code></td><td>Herdr에 만들 공간의 이름입니다.</td></tr>
+          <tr><th scope="row"><code>TAB_NAME</code></th><td><code>상황판</code></td><td>공간 안의 탭 이름입니다. <code>restore</code>는 이 이름의 탭을 찾습니다.</td></tr>
+          <tr><th scope="row"><code>WORK_FOLDER</code></th><td><code>$HOME</code></td><td>공간이 시작할 폴더입니다.</td></tr>
+          <tr><th scope="row"><code>BOTTOM_PANE</code></th><td><code>agents</code>(기본), <code>shell</code>, <code>none</code></td><td>아래쪽 칸에 에이전트 관제 표나 빈 셸을 둡니다. <code>none</code>이면 나누지 않습니다.</td></tr>
+          <tr><th scope="row"><code>TOP_PX</code></th><td>픽셀(<code>300</code>)</td><td>아래쪽 칸을 줄이고 위쪽을 키우는 크기입니다.</td></tr>
+          <tr><th scope="row"><code>MAIN_PX</code></th><td>픽셀(<code>120</code>)</td><td>메인 창을 오른쪽 창보다 넓히는 크기입니다.</td></tr>
+          <tr><th scope="row"><code>ENV_PX</code></th><td>픽셀(<code>0</code>)</td><td>구독 한도 칸이 옆에 있을 때 가운데 환경 칸을 넓히는 크기입니다.</td></tr>
+          <tr><th scope="row"><code>HERDR_APP</code></th><td>실행 파일 경로</td><td>Herdr 앱을 찾지 못할 때 지정합니다. macOS의 기본 위치는 <code>/Applications/Herdr.app</code>입니다.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section data-key-group>
+      <h3>환경 상태판</h3>
+      <table class="table table--keys">
+        <thead><tr><th scope="col">항목</th><th scope="col">값(기본값)</th><th scope="col">하는 일</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>COMMAND_CHECKS</code></th><td><code>섹션|이름|주기(초)|명령</code></td><td>한 줄에 하나씩 적습니다. macOS는 <code>bash -c</code>, Windows는 PowerShell로 실행하고, 종료 코드가 0이면 초록입니다.</td></tr>
+          <tr><th scope="row"><code>HTTP_CHECKS</code></th><td><code>그룹|이름|URL|기대 문자열</code></td><td>HTTP 200이고 본문에 문자열이 있으면 초록입니다. 문자열을 비우면 200만 확인합니다.</td></tr>
+          <tr><th scope="row"><code>JENKINS_JOBS</code></th><td><code>jk 컨텍스트|잡 이름</code></td><td>최근 실행이 SUCCESS면 초록, 진행 중이면 노랑입니다. <code>jk</code> CLI가 있어야 합니다.</td></tr>
+          <tr><th scope="row"><code>PORTS</code></th><td><code>"3000 8080"</code></td><td>열린 포트를 초록으로 표시합니다. macOS는 <code>lsof</code>, Windows는 <code>netstat</code>으로 확인합니다.</td></tr>
+          <tr><th scope="row"><code>LOCAL_SERVICES</code></th><td><code>auto</code> 또는 빈 값</td><td>대기 중인 TCP 포트마다 주소와 서비스 이름을 보여 줍니다. macOS에서만 됩니다.</td></tr>
+          <tr><th scope="row"><code>LOCAL_SERVICES_IGNORE</code></th><td>공백으로 나눈 이름과 경로</td><td>로컬 서비스에서 뺄 실행 파일입니다. 값을 적으면 기본 목록 전체를 바꾸므로, 필요한 기본 항목도 함께 적습니다.</td></tr>
+          <tr><th scope="row"><code>INTERVAL</code></th><td>초(<code>60</code>)</td><td>환경 상태판을 갱신하는 간격입니다.</td></tr>
+          <tr><th scope="row"><code>CHECK_TIMEOUT</code></th><td>초(<code>15</code>)</td><td>점검 하나를 기다리는 시간입니다. 지나면 자식 프로세스까지 끝내고 '시간 초과'로 표시합니다.</td></tr>
+          <tr><th scope="row"><code>TITLE</code></th><td><code>상태판</code></td><td>환경 상태판의 제목입니다.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section data-key-group>
+      <h3>구독 한도</h3>
+      <table class="table table--keys">
+        <thead><tr><th scope="col">항목</th><th scope="col">값(기본값)</th><th scope="col">하는 일</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>QUOTA_PROVIDERS</code></th><td><code>auto</code> 또는 <code>claude,codex,agy,kiro</code></td><td><code>auto</code>는 설치된 도구를 찾습니다. 비우면 숨깁니다.</td></tr>
+          <tr><th scope="row"><code>QUOTA_PANE</code></th><td><code>side</code>(기본), <code>inline</code></td><td>위쪽 오른쪽 별도 칸에 두거나, 환경 상태판 안에 합칩니다.</td></tr>
+          <tr><th scope="row"><code>QUOTA_INTERVAL</code></th><td>초(<code>1800</code>)</td><td>한도를 다시 조회하는 간격입니다. 화면은 60초마다 그려도 조회는 이 간격으로만 합니다.</td></tr>
+          <tr><th scope="row"><code>QUOTA_ACCOUNTS</code></th><td><code>ok</code>(기본), <code>active</code>, <code>all</code></td><td>정상 계정, 활성 계정만, 오류 계정까지 중에서 고릅니다. <code>ok</code>는 오류 계정 수만 요약합니다.</td></tr>
+          <tr><th scope="row"><code>QUOTA_METRIC</code></th><td><code>used</code>(기본), <code>remaining</code></td><td>사용률이나 남은 한도를 퍼센트로 보여 줍니다.</td></tr>
+          <tr><th scope="row"><code>QUOTA_WARN_PCT</code></th><td>1~100(<code>70</code>)</td><td>이 사용률부터 노랑으로 표시합니다.</td></tr>
+          <tr><th scope="row"><code>QUOTA_CRIT_PCT</code></th><td>1~100(<code>90</code>)</td><td>이 사용률부터 빨강으로 표시합니다.</td></tr>
+          <tr><th scope="row"><code>QUOTA_TIMEOUT</code></th><td>초(<code>20</code>)</td><td>한도 조회 하나를 기다리는 시간입니다.</td></tr>
+          <tr><th scope="row"><code>QUOTA_SHOW_UNSUPPORTED</code></th><td><code>0</code>(기본), <code>1</code></td><td><code>1</code>이면 로그인 정보가 없어 조회하지 못하는 도구도 안내 줄로 보여 줍니다.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section data-key-group>
+      <h3>공장 상황판</h3>
+      <table class="table table--keys">
+        <thead><tr><th scope="col">항목</th><th scope="col">값(기본값)</th><th scope="col">하는 일</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>FACTORY_FEED</code></th><td>JSON 파일 경로</td><td>sdlc 보드 피드 v1을 읽습니다. 적으면 공장 상황판이 메인 창이 됩니다.</td></tr>
+          <tr><th scope="row"><code>FACTORY_TITLE</code></th><td><code>공장</code></td><td>공장 상황판의 제목입니다.</td></tr>
+          <tr><th scope="row"><code>FACTORY_INTERVAL</code></th><td>초(<code>15</code>)</td><td>피드를 다시 읽는 간격입니다.</td></tr>
+          <tr><th scope="row"><code>FACTORY_STALE_MIN</code></th><td>분(<code>40</code>)</td><td>피드가 이 시간보다 오래되면 '오래됨'으로 표시합니다.</td></tr>
+          <tr><th scope="row"><code>FACTORY_RUNS</code></th><td>개수(<code>5</code>)</td><td>최근 실행을 몇 건까지 보여 줄지 정합니다.</td></tr>
+          <tr><th scope="row"><code>FACTORY_HEALTH_TITLE</code></th><td><code>감시</code></td><td>피드의 <code>health</code> 가운데 한 줄로 보여 줄 섹션입니다.</td></tr>
+          <tr><th scope="row"><code>SCHED_CMD</code></th><td>herdr-sched 경로</td><td><code>ls --json</code> 결과에서 실패하거나 멈춘 예약만 보여 줍니다.</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </section>
+</main>
+
+<footer class="colophon">
+  <p><a href="https://github.com/cskwork/herdr-statusboard-public">github.com/cskwork/herdr-statusboard-public</a></p>
+  <p>v0.14.0 기준으로 쓴 안내입니다. 화면 속 이름과 숫자는 지어낸 예시이며 실제 계정이나 작업이 아닙니다. 이 사이트는 추적 코드와 외부 글꼴을 쓰지 않고, 입력한 내용을 서버로 보내지 않습니다.</p>
+  <p><a href="https://github.com/cskwork/herdr-statusboard-public/issues">문제 알리기</a> <a href="https://github.com/cskwork/herdr-statusboard-public/blob/main/LICENSE">MIT 라이선스</a></p>
+</footer>
+
+<script type="module" src="js/pages/config.js"></script>
+</body>
+</html>
