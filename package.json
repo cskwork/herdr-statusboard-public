@@ -1,0 +1,12 @@
+{
+  "name": "herdr-statusboard-site",
+  "private": true,
+  "type": "module",
+  "description": "herdr-statusboard 소개 페이지. 빌드 단계와 의존성이 없습니다.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "check:facts": "node scripts/check-facts.mjs",
+    "serve": "node scripts/serve.mjs"
+  },
+  "engines": { "node": ">=20" }
+}
