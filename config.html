@@ -16,7 +16,7 @@
 <meta property="og:locale" content="ko_KR">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
-<link rel="stylesheet" href="styles.css?v=0.14.0">
+<link rel="stylesheet" href="styles.css?v=0.14.0-2">
 <noscript><style>.copy { display: none; }</style></noscript>
 </head>
 <body>
@@ -193,13 +193,14 @@
 
   <section class="steps" id="apply" aria-labelledby="apply-title">
     <div>
-      <h2 id="apply-title">저장한 파일 적용하기</h2>
-      <p>'파일로 저장'을 누르면 다운로드 폴더에 <code>herdr-statusboard.conf</code>가 생깁니다. 터미널 명령은 쓰던 설정을 <code>config.bak</code>으로 복사한 뒤 새 파일로 바꿉니다.</p>
-      <p>마지막 줄은 공간을 만들지 않고 점검 결과를 한 번 보여 줍니다. 점검 명령은 이 컴퓨터에서 실제로 실행되니, 내용을 확인한 뒤 실행하세요.</p>
+      <h2 id="apply-title">설정 적용하기</h2>
+      <p><b>파일로 저장했다면</b> 다운로드 폴더에 <code>herdr-statusboard.conf</code>가 있습니다. 첫 번째 명령은 쓰던 설정을 <code>config.bak</code>으로 복사한 뒤 새 파일로 바꿉니다.</p>
+      <p><b>내용을 복사해 넣으려면</b> 두 번째 명령으로 설정 파일을 먼저 엽니다. 명령을 복사하면 앞서 복사한 설정이 지워지므로, 파일이 열린 다음 '설정 내용 복사'를 누르세요.</p>
+      <p><code>env --once</code>는 공간을 만들지 않고 점검 결과를 한 번 보여 줍니다. 점검 명령은 이 컴퓨터에서 실제로 실행되니, 내용을 확인한 뒤 실행하세요.</p>
     </div>
     <div>
       <div class="cmd" data-os="mac">
-        <div class="cmd__head"><h3 id="apply-mac-title">macOS 터미널</h3><button type="button" class="copy" data-copy="apply-mac" aria-describedby="apply-mac-title">명령 복사</button></div>
+        <div class="cmd__head"><h3 id="apply-mac-title">저장한 파일로 바꾸기 (macOS 터미널)</h3><button type="button" class="copy" data-copy="apply-mac" aria-describedby="apply-mac-title">명령 복사</button></div>
         <pre class="cmd__body" id="apply-mac" tabindex="0" aria-labelledby="apply-mac-title"><code>mkdir -p ~/.config/herdr-statusboard
 [ -f ~/.config/herdr-statusboard/config ] &amp;&amp; cp ~/.config/herdr-statusboard/config ~/.config/herdr-statusboard/config.bak
 mv ~/Downloads/herdr-statusboard.conf ~/.config/herdr-statusboard/config
@@ -207,13 +208,30 @@ herdr-statusboard env --once</code></pre>
         <p class="cmd__status" data-status-for="apply-mac" role="status"></p>
       </div>
       <div class="cmd" data-os="windows">
-        <div class="cmd__head"><h3 id="apply-windows-title">Windows PowerShell</h3><button type="button" class="copy" data-copy="apply-windows" aria-describedby="apply-windows-title">명령 복사</button></div>
+        <div class="cmd__head"><h3 id="apply-windows-title">저장한 파일로 바꾸기 (Windows PowerShell)</h3><button type="button" class="copy" data-copy="apply-windows" aria-describedby="apply-windows-title">명령 복사</button></div>
         <pre class="cmd__body" id="apply-windows" tabindex="0" aria-labelledby="apply-windows-title"><code>$dir = "$env:USERPROFILE\.config\herdr-statusboard"
 New-Item -ItemType Directory -Force $dir | Out-Null
 if (Test-Path "$dir\config") { Copy-Item "$dir\config" "$dir\config.bak" }
 Move-Item "$env:USERPROFILE\Downloads\herdr-statusboard.conf" "$dir\config" -Force
 herdr-statusboard env --once</code></pre>
         <p class="cmd__status" data-status-for="apply-windows" role="status"></p>
+      </div>
+      <div id="open-config"></div>
+      <div class="cmd" data-os="mac">
+        <div class="cmd__head"><h3 id="open-mac-title">설정 파일을 열어 붙여 넣기 (macOS 터미널)</h3><button type="button" class="copy" data-copy="open-mac" aria-describedby="open-mac-title">명령 복사</button></div>
+        <pre class="cmd__body" id="open-mac" tabindex="0" aria-labelledby="open-mac-title"><code>herdr-statusboard init
+open -t ~/.config/herdr-statusboard/config</code></pre>
+        <p class="cmd__status" data-status-for="open-mac" role="status"></p>
+        <p class="cmd__hint">설정 파일이 이미 있으면 <code>init</code>은 아무것도 바꾸지 않고 알려 주기만 합니다. 파일이 열리면 아래 단추로 설정을 복사하고, 파일 내용을 모두 지운 뒤 붙여 넣고 저장하세요. <code>herdr-statusboard env --once</code>로 결과를 확인합니다.</p>
+        <p class="cmd__then"><button type="button" class="btn btn--line" data-copy-config>설정 내용 복사</button> <span role="status"></span></p>
+      </div>
+      <div class="cmd" data-os="windows">
+        <div class="cmd__head"><h3 id="open-windows-title">설정 파일을 열어 붙여 넣기 (Windows PowerShell)</h3><button type="button" class="copy" data-copy="open-windows" aria-describedby="open-windows-title">명령 복사</button></div>
+        <pre class="cmd__body" id="open-windows" tabindex="0" aria-labelledby="open-windows-title"><code>herdr-statusboard init
+notepad $env:USERPROFILE\.config\herdr-statusboard\config</code></pre>
+        <p class="cmd__status" data-status-for="open-windows" role="status"></p>
+        <p class="cmd__hint">설정 파일이 이미 있으면 <code>init</code>은 아무것도 바꾸지 않고 알려 주기만 합니다. 파일이 열리면 아래 단추로 설정을 복사하고, 파일 내용을 모두 지운 뒤 붙여 넣고 저장하세요. <code>herdr-statusboard env --once</code>로 결과를 확인합니다.</p>
+        <p class="cmd__then"><button type="button" class="btn btn--line" data-copy-config>설정 내용 복사</button> <span role="status"></span></p>
       </div>
       <p>결과가 맞으면 <code>herdr-statusboard up</code>으로 공간을 만듭니다. 상황판이 이미 켜져 있으면 그 공간을 닫고 실행해야 새 설정을 읽습니다.</p>
     </div>

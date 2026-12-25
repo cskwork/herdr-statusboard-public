@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  COMMAND_TEMPLATES, draftLayout, newDraft, quote, resetDraft, restoreDraft, switchOs, templateRow, toConfigText, validate, withParticle,
+  COMMAND_TEMPLATES, changedLines, draftLayout, fillOf, newDraft, quote, resetDraft, restoreDraft, switchOs, templateRow, toConfigText, validate, withParticle,
 } from "../js/domain/config.js";
 import { bash32Problem } from "../js/domain/bash32.js";
+import { asksColor, matchesKey } from "../js/domain/key-search.js";
 
 const errors = (draft) => validate(draft).filter((p) => p.level === "error").map((p) => p.path);
 const withCommand = (command, os = "mac") => ({ ...newDraft(os), commands: [{ section: "로컬", name: "점검", every: "60", command }] });
@@ -15,7 +16,10 @@ test("처음 초안은 두 운영체제에서 모두 문제가 없다", () => {
 
 test("바로 넣는 점검은 모두 검사를 통과한다", () => {
   for (const os of ["mac", "windows"]) {
-    const commands = COMMAND_TEMPLATES[os].map((_, i) => templateRow(os, i));
+    const commands = COMMAND_TEMPLATES[os].map((template, i) => {
+      const row = templateRow(os, i);
+      return template.fill ? { ...row, command: fillOf(os, row.command).set(template.fill.example) } : row;
+    });
     assert.deepEqual(validate({ ...newDraft(os), commands }), []);
   }
 });
@@ -123,7 +127,81 @@ test("저장한 초안을 되살리고 망가진 값은 버린다", () => {
   assert.equal(odd.bottom, "agents");
 });
 
+test("예전 초안의 Git 점검은 저장소가 아닌 폴더에서 실패하는 명령으로 바꾼다", () => {
+  const old = `cd "$HOME/shop" && test -z "$(git status --porcelain)" && echo "변경 없음"`;
+  const { commands } = restoreDraft(JSON.stringify(withCommand(old)));
+  assert.equal(fillOf("mac", commands[0].command).value, "~/shop");
+  assert.match(commands[0].command, /s=\$\(git status --porcelain\) && test -z "\$s"/);
+});
+
 test("받침에 맞는 조사를 붙인다", () => {
   assert.equal(withParticle("섹션", "을", "를"), "섹션을");
   assert.equal(withParticle("주소", "을", "를"), "주소를");
+});
+
+/* 값 하나를 따로 적는 점검 */
+const filled = (os, index, value) => {
+  const row = templateRow(os, index);
+  return { ...newDraft(os), commands: [{ ...row, command: fillOf(os, row.command).set(value) }] };
+};
+
+test("폴더나 주소를 적지 않은 점검은 가져갈 수 없다", () => {
+  assert.deepEqual(errors({ ...newDraft(), commands: [templateRow("mac", 2)] }), ["commands.0.fill"]);
+  assert.deepEqual(errors({ ...newDraft("windows"), commands: [templateRow("windows", 2)] }), ["commands.0.fill"]);
+});
+
+test("예전 초안에 남은 예시 이름도 막는다", () => {
+  assert.deepEqual(errors(withCommand(`cd "$HOME/내-프로젝트" && test -z "$(git status --porcelain)" && echo "변경 없음"`)), ["commands.0.command"]);
+  assert.deepEqual(errors(withCommand(`nc -z -G 3 내부-서버-주소 443 && echo "연결됨"`)), ["commands.0.fill"]);
+  assert.deepEqual(errors(withCommand(`cd "$HOME/내-프로젝트" && git fetch`)), ["commands.0.command"]);
+});
+
+test("폴더 위치를 명령에 넣고 다시 읽는다", () => {
+  const draft = filled("mac", 2, "~/projects/shop web");
+  assert.deepEqual(errors(draft), []);
+  assert.match(toConfigText(draft), /cd "\$HOME\/projects\/shop web" && s=\$\(git status/);
+  assert.equal(fillOf("mac", draft.commands[0].command).value, "~/projects/shop web");
+  for (const bad of ["shop-web", '~/a"b', "~/$(x)", "~/a|b"]) assert.deepEqual(errors(filled("mac", 2, bad)), ["commands.0.fill"], bad);
+  assert.deepEqual(errors(filled("mac", 2, "~/projects/shop ")), ["commands.0.fill"]);
+  assert.equal(fillOf("mac", "echo hi"), null);
+});
+
+test("서버 주소는 이름이나 IP만 받는다", () => {
+  for (const os of ["mac", "windows"]) {
+    const index = COMMAND_TEMPLATES[os].findIndex((template) => template.label === "서버 접속");
+    for (const good of ["db.internal.example", "10.0.0.7", "사내서버"]) assert.deepEqual(errors(filled(os, index, good)), [], good);
+    for (const bad of ["https://db.example", "a b", "-x", "a;b", "db:5432"]) assert.deepEqual(errors(filled(os, index, bad)), ["commands.0.fill"], bad);
+  }
+});
+
+test("안내대로 포트를 바꿔도 주소 칸이 남고, 빈 주소는 계속 막는다", () => {
+  for (const [os, index] of [["mac", 3], ["windows", 2]]) {
+    const other = templateRow(os, index).command.replace("443", "5432");
+    assert.equal(fillOf(os, other).value, "");
+    assert.deepEqual(errors({ ...newDraft(os), commands: [{ ...templateRow(os, index), command: other }] }), ["commands.0.fill"]);
+    const set = fillOf(os, other).set("db.internal.example");
+    assert.match(set, /db\.internal\.example .*5432/);
+    assert.equal(fillOf(os, set).value, "db.internal.example");
+  }
+});
+
+test("명령 끝을 고쳐 칸이 없어져도 빈 폴더와 빈 주소를 막는다", () => {
+  for (const command of [`cd "" && git status --short`, `nc -z -G 3  5432 && echo "됨"`, `nc -z -G 5  443 && echo "연결됨"`, `nc -z -G 3  && echo "연결됨"`]) assert.deepEqual(errors(withCommand(command)), ["commands.0.command"], command);
+  const windows = { ...newDraft("windows"), commands: [{ section: "사내", name: "VPN", every: "60", command: "if (Test-NetConnection  -Port 443) { 1 }" }] };
+  assert.deepEqual(errors(windows), ["commands.0.command"]);
+});
+
+test("바뀐 줄의 범위를 찾는다", () => {
+  assert.equal(changedLines("a\nb", "a\nb"), null);
+  assert.deepEqual(changedLines("a\nb\nc", "a\nx\nc"), [1, 2]);
+  assert.deepEqual(changedLines("a\nc", "a\nb\nb\nc"), [1, 3]);
+  assert.deepEqual(changedLines("a\nb\nc", "a\nc"), [1, 1]);
+  assert.deepEqual(changedLines("a\na", "a\na\na"), [2, 3]);
+});
+
+test("'색'으로 찾으면 색 이름이 적힌 설정이 나온다", () => {
+  assert.equal(matchesKey("이 사용률부터 노랑으로 표시합니다.", "색"), true);
+  assert.equal(matchesKey("INTERVAL 초(60)", "색"), false);
+  assert.equal(matchesKey("INTERVAL 초(60)", "interval 60"), true);
+  assert.deepEqual(["색", "색깔 이상", "포트"].map(asksColor), [true, true, false]);
 });

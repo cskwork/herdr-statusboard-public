@@ -3,7 +3,7 @@
 import { $, $$, el, redraw } from "../ui/dom.js";
 import { copyText, selectContents, setupCopyButtons } from "../ui/copy.js";
 import {
-  COMMAND_TEMPLATES, EMPTY_ROW, draftLayout, newDraft, resetDraft, restoreDraft, switchOs, templateRow, toConfigText, validate,
+  COMMAND_TEMPLATES, EMPTY_ROW, changedLines, draftLayout, fillOf, newDraft, resetDraft, restoreDraft, switchOs, templateRow, toConfigText, validate,
 } from "../domain/config.js";
 import { setupKeySearch } from "./key-search.js";
 
@@ -53,8 +53,16 @@ const touched = new Set();
 let unreadable = false;
 let draft = load();
 let discarded = null;
+let shownText = null;
 
-const say = (...message) => status.replaceChildren(...message);
+let saysTaken = false; // 지금 보이는 안내가 설정이 바뀌면 지울 안내인지
+const say = (...message) => { saysTaken = false; status.replaceChildren(...message); };
+const sayTaken = (...message) => { say(...message); saysTaken = true; };
+/* 설정이 바뀌거나 다른 것을 복사하면, 앞서 한 "복사했습니다"는 더 맞지 않는다. */
+function forgetTaken() {
+  if (saysTaken) say();
+  for (const button of $$("[data-copy-config]")) button.nextElementSibling.replaceChildren();
+}
 
 function load() {
   const start = newDraft(/Windows/.test(navigator.userAgent) ? "windows" : "mac");
@@ -89,31 +97,48 @@ function fillStaticFields() {
   }
 }
 
+const fillAt = (index) => fillOf(draft.os, draft.commands[index].command);
+
 function rowField(list, index, field) {
   const path = `${list}.${index}.${field.name}`;
   const id = `f-${path}`;
+  const isFill = field.name === "fill";
   const props = {
-    id, "data-path": path, "data-key": path, value: draft[list][index][field.name], spellcheck: "false", inputmode: field.inputmode,
-    class: field.multiline || field.mono ? "is-mono" : undefined,
+    id, "data-path": path, "data-key": path, value: isFill ? field.value : draft[list][index][field.name], spellcheck: "false", inputmode: field.inputmode,
+    class: field.multiline || field.mono ? "is-mono" : undefined, placeholder: field.example && `예: ${field.example}`,
     oninput: (event) => {
-      draft[list][index][field.name] = event.target.value;
+      if (isFill) {
+        draft.commands[index].command = fillAt(index).set(event.target.value);
+        $(`[data-path="commands.${index}.command"]`).value = draft.commands[index].command;
+      } else {
+        const before = list === "commands" && fillAt(index)?.value;
+        draft[list][index][field.name] = event.target.value;
+        if (field.name === "command" && fillAt(index)?.value !== before) drawList(list);
+      }
       update();
     },
   };
   return el("div", { class: `field span-${field.span}` },
     el("label", { for: id }, field.label),
     field.multiline ? el("textarea", { ...props, rows: 2 }) : el("input", props),
-    el("p", { class: "problem", "data-problem": path }));
+    el("p", { class: "problem", "data-problem": path }),
+    field.hint && el("small", { id: `hint-${path}` }, field.hint));
+}
+
+/* 값 하나만 바꾸면 되는 점검은 그 칸을 맨 위에 둔다. */
+function fieldsOf(list, index) {
+  const fill = list === "commands" && fillAt(index);
+  return fill ? [{ ...fill, name: "fill", span: 12, mono: true }, ...LISTS[list].fields] : LISTS[list].fields;
 }
 
 function drawList(list) {
-  const { title, fields } = LISTS[list];
+  const { title } = LISTS[list];
   redraw($(`#list-${list}`), draft[list].map((_, index) =>
     el("li", { class: "rows__item" },
       el("div", { class: "rows__head" },
         el("b", {}, `${title} ${index + 1}`),
         el("button", { type: "button", class: "text-btn", "data-key": `${list}.${index}.remove`, "aria-label": `${title} ${index + 1} 지우기`, onclick: () => removeRow(list, index) }, "지우기")),
-      fields.map((field) => rowField(list, index, field)))));
+      fieldsOf(list, index).map((field) => rowField(list, index, field)))));
 }
 
 function drawAdders() {
@@ -152,7 +177,8 @@ function drawProblems(problems) {
     const input = $(`[data-path="${path}"]`);
     if (!input) continue;
     line.id = `problem-${path}`;
-    if (problem) input.setAttribute("aria-describedby", line.id);
+    const described = [problem && line.id, document.getElementById(`hint-${path}`)?.id].filter(Boolean);
+    if (described.length) input.setAttribute("aria-describedby", described.join(" "));
     else input.removeAttribute("aria-describedby");
     input.setAttribute("aria-invalid", String(problem?.level === "error"));
   }
@@ -160,8 +186,24 @@ function drawProblems(problems) {
 
 function labelOf(path) {
   const [list, index, field] = path.split(".");
-  if (field) return `${LISTS[list].title} ${Number(index) + 1} · ${LISTS[list].fields.find((f) => f.name === field).label}`;
+  if (field) return `${LISTS[list].title} ${Number(index) + 1} · ${fieldsOf(list, Number(index)).find((f) => f.name === field)?.label ?? ""}`;
   return { providers: "보여 줄 도구", ports: "확인할 포트" }[path] ?? $(`label[for="${$(`[data-path="${path}"]`)?.id}"]`)?.textContent ?? "";
+}
+
+/* 바뀐 줄을 표시하고, 미리보기 칸 안에서 그 줄이 보이게 내린다. 페이지는 움직이지 않는다. */
+function drawText() {
+  const text = toConfigText(draft);
+  const changed = shownText === null ? null : changedLines(shownText, text);
+  const box = $("#config-text");
+  if (text === shownText) return;
+  const [start, end] = changed ?? [0, 0];
+  const lines = text.split("\n").map((line, i) =>
+    el("span", { class: `line${line.startsWith("# ") ? " is-comment" : ""}${i >= start && i < end ? " is-changed" : ""}` }, line));
+  box.replaceChildren(...lines.flatMap((line) => [line, "\n"]).slice(0, -1));
+  shownText = text;
+  if (!changed) return;
+  box.scrollTop = lines[Math.min(start, lines.length - 1)].offsetTop - box.clientHeight / 3;
+  forgetTaken();
 }
 
 function update() {
@@ -174,10 +216,9 @@ function update() {
 
   drawMap();
   drawProblems(problems);
-  $("#config-text").replaceChildren(...toConfigText(draft).split("\n").flatMap((line) =>
-    [line.startsWith("# ") ? el("span", { class: "is-comment" }, line) : line, "\n"]).slice(0, -1));
+  drawText();
   const checks = draft.commands.length + draft.http.length + draft.jenkins.length;
-  $("#result-count").textContent = `점검 ${checks}개`;
+  $("#result-count").textContent = errors.length ? `점검 ${checks}개 · 고칠 곳 ${errors.length}개` : `점검 ${checks}개`;
   $("#dock-text").textContent = errors.length ? `고칠 곳 ${errors.length}개` : `점검 ${checks}개`;
   /* 다 고치면 목록이 비고, 처음에는 저장을 눌러야 나타난다. */
   if (!errors.length) $("#fix-list").replaceChildren();
@@ -225,7 +266,8 @@ function addRow(list, row = { ...EMPTY_ROW[list] }) {
   drawList(list);
   update();
   const index = draft[list].length - 1;
-  focusField(`${list}.${index}.${row.name ? LISTS[list].fields.at(-1).name : "name"}`);
+  const fields = fieldsOf(list, index);
+  focusField(`${list}.${index}.${fields[0].name === "fill" ? "fill" : row.name ? fields.at(-1).name : "name"}`);
 }
 
 function removeRow(list, index) {
@@ -245,7 +287,7 @@ function ready() {
   for (const { path } of errors) touched.add(path);
   update();
   listErrors(errors);
-  if (errors.length) say("위에 적힌 항목을 고치면 가져갈 수 있습니다.");
+  if (errors.length) sayTaken("위에 적힌 항목을 고치면 가져갈 수 있습니다.");
   return !errors.length;
 }
 
@@ -257,21 +299,36 @@ $("#download").addEventListener("click", () => {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
-  say(`${FILE_NAME} 파일을 저장했습니다. `, el("a", { href: "#apply" }, "적용하는 방법 보기"));
+  sayTaken(`${FILE_NAME} 파일을 저장했습니다. `, el("a", { href: "#apply" }, "적용하는 방법 보기"));
 });
+
+const configPath = () => (draft.os === "windows" ? "%USERPROFILE%\\.config\\herdr-statusboard\\config" : "~/.config/herdr-statusboard/config");
 
 $("#copy").addEventListener("click", async () => {
   if (!ready()) return;
-  if (await copyText(toConfigText(draft))) return say("설정 내용을 복사했습니다. 설정 파일을 열고 붙여 넣으세요.");
+  if (await copyText(toConfigText(draft))) {
+    return sayTaken("복사했습니다. ", el("code", {}, configPath()), " 파일을 열어 내용을 모두 지우고 붙여 넣으세요. ", el("a", { href: "#open-config" }, "파일을 여는 방법 보기"));
+  }
   selectContents($("#config-text"));
-  say("브라우저가 복사를 막았습니다. 내용을 선택해 두었으니 ⌘C 또는 Ctrl+C를 누르세요.");
+  sayTaken("브라우저가 복사를 막았습니다. 내용을 선택해 두었으니 ⌘C 또는 Ctrl+C를 누르세요.");
 });
+
+for (const button of $$("[data-copy-config]")) {
+  button.addEventListener("click", async () => {
+    const note = button.nextElementSibling;
+    if (!ready()) return note.replaceChildren("고칠 곳이 있어 복사하지 않았습니다. ", el("a", { href: "#result" }, "고칠 곳 보기"));
+    const ok = await copyText(toConfigText(draft));
+    forgetTaken();
+    note.textContent = ok ? "설정을 복사했습니다. 열린 파일에 붙여 넣으세요." : "브라우저가 복사를 막았습니다. 위의 '내용 복사'를 눌러 주세요.";
+  });
+}
+document.addEventListener("click", (event) => { if (event.target.closest("[data-copy]")) forgetTaken(); });
 
 $("#reset").addEventListener("click", () => {
   ({ draft, discarded } = resetDraft(draft, discarded));
   touched.clear();
   drawEverything();
-  if (!discarded) return say("이미 처음 상태입니다.");
+  if (!discarded) return sayTaken("이미 처음 상태입니다.");
   say("처음 상태로 바꿨습니다. ", el("button", { type: "button", class: "text-btn", onclick: undoReset }, "되돌리기"));
 });
 
@@ -279,7 +336,7 @@ function undoReset() {
   draft = discarded;
   discarded = null;
   drawEverything();
-  say("적던 내용을 되돌렸습니다.");
+  sayTaken("적던 내용을 되돌렸습니다.");
   $("#reset").focus();
 }
 

@@ -36,18 +36,25 @@ const CHOICES = {
   metric: ["used", "remaining"],
 };
 
+/* 사람마다 다른 값이 하나 들어가는 점검은 그 값만 따로 적게 한다. command는 [값의 앞, 값의 뒤]이다. */
+const FOLDER = { label: "폴더 위치", example: "~/projects/shop-web", hint: "변경 사항이 남아 있는지 확인할 Git 저장소입니다." };
+const HOST = { label: "서버 주소", example: "db.internal.example", hint: "443 포트에 연결되는지 확인합니다. 다른 포트면 아래 명령에서 443을 바꾸세요." };
+
+/* git이 실패해도 빨강이 되게 결과를 먼저 받는다. */
+const GIT_ENDING = `" && s=$(git status --porcelain) && test -z "$s" && echo "변경 없음"`;
+
 /* 바로 넣을 수 있는 점검. 첫 두 개씩은 examples/minimal.conf와 windows.conf에 있는 명령이다. */
 export const COMMAND_TEMPLATES = {
   mac: [
     { label: "디스크", section: "로컬", name: "디스크", every: "300", command: `df -h / | awk 'NR==2 {print $4 " 남음"; exit ($5+0 > 90)}'` },
     { label: "Docker", section: "로컬", name: "Docker", every: "60", command: `ids=$(docker ps -q) && echo "컨테이너 $(printf '%s' "$ids" | grep -c .)개"` },
-    { label: "Git 작업 폴더", section: "로컬", name: "Git", every: "300", command: `cd "$HOME/내-프로젝트" && test -z "$(git status --porcelain)" && echo "변경 없음"` },
-    { label: "서버 접속", section: "사내", name: "VPN", every: "60", command: `nc -z -G 3 내부-서버-주소 443 && echo "연결됨"` },
+    { label: "Git 작업 폴더", section: "로컬", name: "Git", every: "300", fill: FOLDER, command: [`cd "`, GIT_ENDING] },
+    { label: "서버 접속", section: "사내", name: "VPN", every: "60", fill: HOST, command: ["nc -z -G 3 ", ` 443 && echo "연결됨"`] },
   ],
   windows: [
     { label: "디스크", section: "로컬", name: "디스크", every: "300", command: `$d = Get-PSDrive C; $free = [math]::Round($d.Free / 1GB); "$free GB 남음"; if ($d.Free / ($d.Used + $d.Free) -lt 0.1) { exit 1 }` },
     { label: "Git", section: "로컬", name: "Git", every: "3600", command: "git --version" },
-    { label: "서버 접속", section: "사내", name: "VPN", every: "60", command: `if (Test-NetConnection 내부-서버-주소 -Port 443 -InformationLevel Quiet) { "연결됨" } else { "연결 안 됨"; exit 1 }` },
+    { label: "서버 접속", section: "사내", name: "VPN", every: "60", fill: HOST, command: ["if (Test-NetConnection ", ` -Port 443 -InformationLevel Quiet) { "연결됨" } else { "연결 안 됨"; exit 1 }`] },
   ],
 };
 
@@ -57,7 +64,49 @@ export const EMPTY_ROW = {
   jenkins: { context: "", name: "" },
 };
 
-const row = ({ section, name, every, command }) => ({ section, name, every, command });
+const row = ({ section, name, every, command }) => ({ section, name, every, command: [command].flat().join("") });
+
+/* 예전 사이트가 명령 안에 넣던 예시 값. 저장해 둔 초안에 남아 있을 수 있다. */
+const OLD_EXAMPLE = /^\$HOME\/내-프로젝트$|^내부-서버-주소$/;
+const OLD_EXAMPLE_INSIDE = /내-프로젝트|내부-서버-주소/;
+/* 틀을 고쳐서 따로 적는 칸이 없어진 뒤에도, 폴더나 주소가 빈 채로 남은 명령을 찾는다. */
+const EMPTY_TARGET = /^cd ""|^nc -z -G \d+ +(?:\d+(?:\s|$)|&&)|Test-NetConnection +-Port/;
+/* 예전 사이트가 넣던 Git 점검의 끝. 저장소가 아닌 폴더에서도 초록이 되므로 초안을 되살릴 때 새 명령으로 바꾼다. */
+const OLD_GIT_ENDING = '" && test -z "$(git status --porcelain)" && echo "변경 없음"';
+
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/* 틀의 앞과 뒤 사이가 값이다. 안내대로 443을 다른 포트로 바꿔도 같은 틀로 본다. */
+const shapeOf = ([before, after]) => new RegExp(`^${escaped(before)}(.*)(${escaped(after).replace("443", "\\d+")})$`, "s");
+
+/** 따로 적는 칸이 있는 점검이면 { label, example, hint, value, set }을, 아니면 null을 돌려준다.
+    값은 명령 글에서 읽으므로 초안에 따로 저장하지 않는다. 집 폴더는 화면에서 ~로 보여 준다. */
+export function fillOf(os, command) {
+  for (const template of COMMAND_TEMPLATES[os]) {
+    if (!template.fill) continue;
+    const [before] = template.command;
+    const [, inside, after] = command.match(shapeOf(template.command)) ?? [];
+    if (inside === undefined) continue;
+    const value = OLD_EXAMPLE.test(inside) ? "" : template.fill === FOLDER ? inside.replace(/^\$HOME(?=\/|$)/, "~") : inside;
+    const set = (text) => before + (template.fill === FOLDER ? text.trimStart().replace(/^~(?=\/|$)/, "$HOME") : text.trim()) + after;
+    return { ...template.fill, value, set };
+  }
+  return null;
+}
+
+function fillProblem({ label, value }) {
+  const text = value.trim();
+  if (!text) return `${withParticle(label, "을", "를")} 적어 주세요.`;
+  if (label === FOLDER.label) {
+    if (!/^(?:~(?:\/|$)|\/)/.test(text)) return "~/ 또는 /로 시작하는 위치를 적어 주세요.";
+    if (value !== value.trimEnd()) return "폴더 위치 끝에 있는 공백을 지워 주세요.";
+    if (/["`\\$|]/.test(text)) return "폴더 위치에는 따옴표, 달러 기호, 역슬래시, '|'를 쓸 수 없습니다.";
+  } else if (/^[^:]+:\d+$/.test(text)) {
+    return "포트 번호는 빼고 서버 이름이나 IP 주소만 적어 주세요. 포트는 아래 명령에서 바꿉니다.";
+  } else if (!/^[\p{L}\p{N}](?:[\p{L}\p{N}._:-]*[\p{L}\p{N}])?$/u.test(text)) {
+    return "https:// 없이 서버 이름이나 IP 주소만 적어 주세요.";
+  }
+  return "";
+}
 
 export function newDraft(os = "mac") {
   return {
@@ -133,6 +182,7 @@ export function restoreDraft(json) {
     } else if (key in CHOICES) draft[key] = CHOICES[key].includes(value) ? value : fallback;
     else draft[key] = typeof value === typeof fallback ? value : fallback;
   }
+  for (const item of draft.commands) item.command = item.command.replace(OLD_GIT_ENDING, () => GIT_ENDING);
   return draft;
 }
 
@@ -182,6 +232,11 @@ export function validate(draft) {
       field(`${at}.command`, item.command, "명령", { required: true, bars: true }),
     ].every(Boolean);
     if (item.every.trim()) positive(`${at}.every`, item.every, "주기");
+    const fill = fillOf(draft.os, item.command);
+    const missing = fill && fillProblem(fill);
+    if (missing) return error(`${at}.fill`, missing);
+    if (!fill && OLD_EXAMPLE_INSIDE.test(item.command)) error(`${at}.command`, "명령에 예시 이름이 남아 있습니다. 내 폴더나 서버 주소로 바꿔 주세요.");
+    else if (!fill && EMPTY_TARGET.test(item.command)) return error(`${at}.command`, "폴더 위치나 서버 주소가 비어 있습니다. 명령 안에 적어 주세요.");
     if (!ok) return;
     readableByBash(`${at}.command`, commandLine(item));
     if (SECRET.test(item.command)) warn(`${at}.command`, "비밀번호나 토큰으로 보이는 값이 있습니다. 설정 파일에 적지 말고 키체인이나 자격 증명 파일에서 읽게 하세요.");
@@ -293,6 +348,17 @@ export function toConfigText(draft) {
     ...(draft.schedCmd.trim() ? [`SCHED_CMD=${quote(homePath(draft.schedCmd))}`] : []),
   ];
   return `${lines.join("\n")}\n`;
+}
+
+/** 두 글에서 달라진 줄의 범위 [시작, 끝). after의 줄 번호이고, 줄이 지워지기만 했으면 시작과 끝이 같다. 같으면 null이다. */
+export function changedLines(before, after) {
+  if (before === after) return null;
+  const [old, now] = [before.split("\n"), after.split("\n")];
+  let start = 0;
+  while (start < old.length && start < now.length && old[start] === now[start]) start += 1;
+  let tail = 0;
+  while (tail < old.length - start && tail < now.length - start && old.at(-1 - tail) === now.at(-1 - tail)) tail += 1;
+  return [start, now.length - tail];
 }
 
 /** `up`이 만드는 칸. 위쪽 첫 칸이 메인 창이다. */
