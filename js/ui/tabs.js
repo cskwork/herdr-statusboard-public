@@ -12,7 +12,7 @@ export function setupTabs(tablist, onSelect = () => {}) {
       document.getElementById(tab.getAttribute("aria-controls")).hidden = !on;
       if (on) {
         if (tablist.scrollWidth > tablist.clientWidth) tablist.scrollLeft = tab.offsetLeft - tablist.offsetLeft - 24;
-        if (focus) tab.focus();
+        if (focus) tab.focus({ preventScroll: true });
       }
     }
     onSelect(id);

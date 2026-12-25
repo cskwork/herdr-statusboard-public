@@ -98,9 +98,9 @@ const rust = /^rust-version = "(.+)"$/m.exec(released("Cargo.toml"))[1];
 expect(pages["index.html"].includes(`Rust ${rust} 이상`), `index.html: 필요한 Rust 버전은 ${rust}입니다`);
 expect(readme.includes("Python 3.9 이상") && pages["index.html"].includes("Python 3.9 이상"), "index.html: 필요한 Python 버전이 README와 다릅니다");
 
-/* 문제 해결의 제목은 프로그램이 실제로 출력하는 문장이어야 한다. 셸이 내는 문장과 증상 설명은 뺀다. */
+/* 문제 해결의 제목은 프로그램이 실제로 출력하는 문장이어야 한다. 셸이 내는 문장과 증상 설명(data-symptom)은 뺀다. */
 const notPrinted = new Set(["herdr-statusboard: command not found", "unexpected EOF while looking for matching", "열어 둔 포트가 닫힌 것으로 나옵니다"]);
-for (const [, summary] of pages["guide.html"].matchAll(/<summary>(.*?)<\/summary>/g)) {
+for (const [, summary] of pages["guide.html"].matchAll(/<details(?![^>]*\bdata-symptom)[^>]*><summary>(.*?)<\/summary>/g)) {
   if (notPrinted.has(summary)) continue;
   for (const part of text(summary).split(/, | \((?=15초|덮어)/)) {
     const phrase = part.replace(/\)$/, "").replace("15초", "초");

@@ -194,7 +194,7 @@ export function setupBoard({ store, say, openTerminal, openPeek }) {
     button.addEventListener("click", () => {
       const on = button.dataset.factory === "on";
       ui({ factory: on });
-      say(on ? "공장 피드를 연결한 배치입니다. 공장 상황판이 메인 창이 됩니다." : "처음 설치했을 때의 배치입니다. 환경 상태판이 메인 창입니다.");
+      say(on ? "공장은 티켓을 에이전트에게 자동으로 맡기는 별도 프로그램입니다. 연결하면 공장 상황판이 메인 창이 되고, 연결하지 않아도 나머지 기능은 그대로 씁니다." : "처음 설치했을 때의 배치입니다. 환경 상태판이 메인 창입니다.");
     });
   }
 }

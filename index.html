@@ -16,7 +16,7 @@
 <meta property="og:locale" content="ko_KR">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
-<link rel="stylesheet" href="styles.css?v=0.14.0">
+<link rel="stylesheet" href="styles.css?v=0.14.0-2">
 <noscript><style>.app, .seg, .ostabs, .copy, [data-open-tab] { display: none !important; } #os-windows { display: grid !important; }</style></noscript>
 </head>
 <body>
@@ -42,7 +42,8 @@
     <div class="cover__head">
       <h1 id="cover-title">에이전트 작업을<br>한눈에 확인하세요.</h1>
       <div class="cover__side">
-        <p>Herdr에서 여러 코딩 에이전트를 돌릴 때 쓰는 상황판입니다. 답을 기다리는 에이전트, 실패한 점검, Claude Code와 Codex의 남은 한도를 한 화면에 모읍니다. macOS와 Windows에서 무료로 씁니다.</p>
+        <p><b>답을 기다리는 에이전트, 실패한 점검, Claude Code와 Codex의 남은 한도</b>를 한 화면에 모읍니다. macOS와 Windows에서 무료로 씁니다.</p>
+        <p>여러 코딩 에이전트를 한 창에서 돌리는 무료 앱 <a href="https://herdr.dev/">Herdr</a>에 붙여 쓰는 추가 기능입니다. Herdr가 없으면 쓸 수 없습니다.</p>
         <p class="cover__actions">
           <a class="btn btn--signal" href="#install">설치 명령 보기</a>
           <a class="btn btn--line" href="config.html">설정 파일 만들기</a>
@@ -55,7 +56,7 @@
         <p><strong>직접 눌러 보는 데모</strong> 네 화면이 이어져 있어, 한 곳에서 답하면 다른 화면의 상태도 바뀝니다.</p>
         <div class="seg seg--light" id="factory-switch" role="group" aria-label="상황판 배치">
           <button type="button" data-factory="off" aria-pressed="true">기본 설치</button>
-          <button type="button" data-factory="on" aria-pressed="false">공장 피드 연결</button>
+          <button type="button" data-factory="on" aria-pressed="false">공장 연결(선택)</button>
         </div>
       </div>
 
@@ -90,6 +91,7 @@
             <label><span class="sr">묶는 기준</span><select id="decision-view"></select></label>
             <label><span class="sr">결정 찾기</span><input type="search" id="decision-query" placeholder="결정 찾기…" autocomplete="off"></label>
           </div>
+          <p class="view__note">선택 기능입니다. 아직 공개하지 않은 별도 프로그램 herdr-factory가 있어야 하고, macOS 설치에만 들어 있습니다.</p>
           <div class="decisions" id="decision-list"></div>
         </div>
 
@@ -146,7 +148,7 @@
           </div>
         </div>
 
-        <p class="app__status" id="demo-status" role="status">행을 누르면 그 에이전트로 이동하고, '제어'를 누르면 메시지를 보내거나 중단해 볼 수 있습니다.</p>
+        <p class="app__status" id="demo-status" role="status">행을 누르면 그 에이전트로 이동하고, '제어'를 누르면 메시지를 보내거나 중단해 볼 수 있습니다. '대기' 중인 에이전트가 남긴 질문은 에이전트 보드에 나옵니다.</p>
       </div>
       <noscript><p class="notice">데모는 JavaScript가 필요합니다. 설치 방법과 사용 안내는 JavaScript 없이도 읽을 수 있습니다.</p></noscript>
     </div>
@@ -176,13 +178,14 @@
       <div>
         <dt>공장 상황판</dt>
         <dd class="ledger__beat">15초</dd>
-        <dd>선택 기능입니다. 작업 자동화 보드가 내보내는 JSON 파일을 <code>FACTORY_FEED</code>에 적으면 메인 창에 티켓 순서, 경보, 최근 실행, 예약 문제가 나옵니다.</dd>
+        <dd>없어도 되는 선택 기능입니다. 공장은 티켓을 에이전트에게 자동으로 맡기는 별도 프로그램입니다. 그 프로그램이 내보내는 JSON 파일을 <code>FACTORY_FEED</code>에 적으면 메인 창에 티켓 순서, 경보, 최근 실행, 예약 문제가 나옵니다.</dd>
       </div>
     </dl>
   </section>
 
   <section class="windows" aria-labelledby="windows-title">
     <h2 id="windows-title">명령 팔레트로 여는 창</h2>
+    <p class="windows__lead">명령 팔레트는 이름을 입력해 기능을 찾아 여는 Herdr의 검색창입니다. macOS에서는 <kbd>⌘⇧P</kbd>, Windows에서는 <kbd>Ctrl+Shift+P</kbd>로 열고 카드 아래에 적힌 이름을 입력하세요.</p>
     <ul class="windows__list">
       <li>
         <h3>상황판 창</h3>
@@ -196,7 +199,7 @@
       </li>
       <li>
         <h3>공장 결정</h3>
-        <p>공장이 묻는 질문에 답하거나 승인합니다. 보내기를 눌러야만 답이 나갑니다. herdr-factory 보드가 있어야 합니다. macOS 설치에만 들어 있습니다.</p>
+        <p>공장이 묻는 질문에 답하거나 승인하는 선택 기능입니다. 보내기를 눌러야만 답이 나갑니다. 아직 공개하지 않은 별도 프로그램 herdr-factory가 있어야 합니다. macOS 설치에만 들어 있습니다.</p>
         <p class="palette"><kbd>공장 결정 열기</kbd> <a href="#demo" data-open-tab="tab-decisions">데모 보기</a></p>
       </li>
       <li>
@@ -279,12 +282,12 @@
       <div>
         <h3>먼저 준비할 것</h3>
         <ul class="prereq">
-          <li>Herdr 앱. 설치하기 전에 <b>한 번 열어</b> 기본 레이아웃을 만듭니다.</li>
+          <li><a href="https://herdr.dev/download/">Herdr 앱 받기</a>. 이미 쓰고 있다면 최신 버전으로 업데이트하세요. 설치하기 전에 <b>한 번 열어</b> 기본 레이아웃을 만듭니다.</li>
           <li>Rust 1.88 이상과 Cargo</li>
           <li>Python 3.9 이상</li>
           <li>macOS Command Line Tools</li>
         </ul>
-        <p class="install__more">상황판, 에이전트 보드, 공장 결정, Snippets가 함께 설치됩니다. 실행 파일은 <code>~/.local/bin</code>에 연결되므로 이 폴더가 PATH에 있어야 합니다.</p>
+        <p class="install__more">상황판, 에이전트 보드, 공장 결정, Snippets가 함께 설치됩니다. 공장 결정은 herdr-factory가 있어야 쓸 수 있습니다. 실행 파일은 <code>~/.local/bin</code>에 연결되므로 이 폴더가 PATH에 있어야 합니다.</p>
       </div>
       <div>
         <div class="cmd">
@@ -299,6 +302,7 @@ herdr-statusboard init
 herdr-statusboard env --once
 herdr-statusboard up</code></pre>
           <p class="cmd__status" data-status-for="fresh-cmd" role="status"></p>
+          <p class="cmd__hint"><b>내 점검으로 시작하려면</b> 마지막 줄은 빼고 실행하세요. <a href="config.html">설정 만들기</a>에서 만든 내용을 넣은 뒤 <code>herdr-statusboard up</code>을 실행하면 됩니다.</p>
           <p class="cmd__hint"><code>init</code>은 예시 설정을 <code>~/.config/herdr-statusboard/config</code>에 만들고, 이미 있으면 건드리지 않습니다. <code>env --once</code>는 공간을 만들기 전에 점검 결과를 한 번 보여 줍니다.</p>
         </div>
         <div class="cmd">
@@ -317,7 +321,7 @@ herdr-statusboard up</code></pre>
       <div>
         <h3>먼저 준비할 것</h3>
         <ul class="prereq">
-          <li>Herdr 앱과 Herdr Core(<code>hc</code>)</li>
+          <li><a href="https://herdr.dev/download/">Herdr 앱 받기</a>. 이미 쓰고 있다면 최신 버전으로 업데이트하세요. Herdr Core(<code>hc</code>)가 없으면 함께 설치됩니다.</li>
           <li><a href="https://github.com/cskwork/herdr-statusboard-public/releases/download/v0.14.0/herdr-statusboard-v0.14.0-windows-x64.zip">herdr-statusboard-v0.14.0-windows-x64.zip</a> (3.5MB)을 받아 압축을 풉니다.</li>
         </ul>
         <p class="install__more">Rust나 Python은 필요하지 않습니다. Snippets, 공장 결정, 로컬 서비스 찾기, AGY 한도는 Windows에서 쓸 수 없습니다. <a href="guide.html#windows">Windows에서 다른 점</a></p>
@@ -334,6 +338,7 @@ notepad $env:USERPROFILE\.config\herdr-statusboard\config
 herdr-statusboard env --once
 herdr-statusboard up</code></pre>
           <p class="cmd__status" data-status-for="windows-cmd" role="status"></p>
+          <p class="cmd__hint"><b>내 점검으로 시작하려면</b> 마지막 두 줄은 빼고 실행하세요. 열린 메모장의 내용을 모두 지우고 <a href="config.html">설정 만들기</a>에서 만든 내용을 붙여 넣어 저장한 뒤, <code>herdr-statusboard env --once</code>와 <code>herdr-statusboard up</code>을 실행하면 됩니다.</p>
           <p class="cmd__hint">실행 파일은 <code>%USERPROFILE%\.local\bin</code>에 들어갑니다. 업데이트할 때는 새 zip을 풀고 첫 줄만 다시 실행합니다.</p>
         </div>
       </div>
@@ -355,6 +360,6 @@ herdr-statusboard up</code></pre>
   <p><a href="https://github.com/cskwork/herdr-statusboard-public/issues">문제 알리기</a> <a href="https://github.com/cskwork/herdr-statusboard-public/blob/main/LICENSE">MIT 라이선스</a></p>
 </footer>
 
-<script type="module" src="app.js?v=0.14.0"></script>
+<script type="module" src="app.js?v=0.14.0-2"></script>
 </body>
 </html>
